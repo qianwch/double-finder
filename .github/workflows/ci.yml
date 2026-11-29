@@ -2,18 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
     # Releases are tagged bare ("1.0.10"), not "v1.0.10" — the second pattern is
     # the one that actually fires; "v*" only covers the very first tag ever cut.
     tags: ["v*", "[0-9]*"]
-  pull_request:
 
 # Needed to create/update releases and their tags.
 permissions:
   contents: write
 
-# A newer push supersedes an in-flight one; never let two runs race to
-# recreate the same rolling release.
+# A newer push to the same tag supersedes an in-flight one, so two runs
+# never race to publish the same version.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -78,19 +76,12 @@ jobs:
       - name: Test
         run: swift test
 
-      # PRs get a release-build sanity check here; on push the package job below
-      # does a release build anyway, so repeating it would just burn minutes.
-      - name: Build (release)
-        if: github.event_name == 'pull_request'
-        run: swift build -c release
-
   # Package one .dmg per architecture. package_app.sh follows `uname -m`, so
   # each runner produces its own native build — they are NOT universal, because
   # a single machine can't obtain both halves of the libmtp dylib.
   package:
     name: Package (${{ matrix.arch }})
     needs: test
-    if: github.event_name == 'push'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -194,9 +185,8 @@ jobs:
           if-no-files-found: error
 
   # The plugin SDK: PluginKit + template + scaffolder + guide + sample, as one
-  # zip. Built on every run (a PR that breaks the plugin API or the scaffolder
-  # should fail here), attached to the release on push. macOS only because the
-  # validation step compiles a plugin against the SDK.
+  # zip. Built and validated for each version tag, then attached to the release.
+  # Validation runs on macOS because it compiles a plugin against the SDK.
   sdk:
     name: Plugin SDK
     needs: test
@@ -254,7 +244,6 @@ jobs:
   release:
     name: Publish release
     needs: [package, sdk]
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -300,29 +289,15 @@ jobs:
 
           The \`libmtp-*.tar.gz\` and \`libusb-*.tar.bz2\` assets are the unmodified upstream sources of the two LGPL-2.1 libraries bundled inside the app (Android/MTP support), provided here as required by the LGPL. See \`THIRD-PARTY.md\` in the app's Resources folder."
 
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            # The release may already exist (cut by hand before the tag was
-            # pushed) — attach the DMGs to it instead of failing.
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" dist/* --clobber
-            else
-              gh release create "$TAG" \
-                --title "$TAG" \
-                --notes "Release \`$TAG\`.
-
-          $NOTES" \
-                dist/*
-            fi
+          TAG="${GITHUB_REF#refs/tags/}"
+          # The release may already exist (cut by hand before the tag was
+          # pushed) — attach the DMGs to it instead of failing.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
           else
-            # Rolling prerelease: recreate it so both the tag and the DMGs track
-            # the newest commit (delete is best-effort on the first ever run).
-            gh release delete latest --yes --cleanup-tag 2>/dev/null || true
-            gh release create latest \
-              --prerelease \
-              --target "$GITHUB_SHA" \
-              --title "Latest build" \
-              --notes "Automated build of \`${GITHUB_SHA:0:7}\`.
+            gh release create "$TAG" \
+              --title "$TAG" \
+              --notes "Release \`$TAG\`.
 
           $NOTES" \
               dist/*

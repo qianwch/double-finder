@@ -94,8 +94,7 @@ SwiftUI), inspired by the Total Commander workflow.
 
 ### Download a build
 
-Every push to `main` refreshes the [`latest`](../../releases/tag/latest)
-prerelease; tagged versions get their own release. Each publishes **two DMGs**
+Pushing a version tag publishes a release with **two DMGs**
 — pick the one matching your Mac:
 
 | Download | For |
