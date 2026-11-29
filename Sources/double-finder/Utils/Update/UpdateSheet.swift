@@ -100,7 +100,12 @@ final class UpdateSheet: NSWindowController {
             // has ended, on the next run-loop turn.
             let install = response == .OK ? onInstall : nil
             completion()
-            if let install { DispatchQueue.main.async(execute: install) }
+            if let install {
+                // terminateLater runs a nested loop. Entering it from a GCD
+                // main-queue callback would hold that queue's current work item
+                // and starve the MainActor task that approves asynchronous quit.
+                RunLoop.main.perform(inModes: [.default]) { install() }
+            }
         }
     }
 
