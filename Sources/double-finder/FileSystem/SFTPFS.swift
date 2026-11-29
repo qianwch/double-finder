@@ -197,12 +197,36 @@ class SFTPFS: VirtualFS {
             // unresolvable host) or an unlistable path must throw — carrying stderr as the
             // message — instead of returning empty stdout, which would silently show an
             // empty directory and hide the real failure.
-            let output = try sshChecked("ls -la --time-style=+'%Y-%m-%d %H:%M' \"\(path)\"")
-            return Self.parseLsOutput(output, remotePath: path)
+            let output = try sshChecked(Self.directoryListingCommand(path))
+            return Self.parseDirectoryListing(output, remotePath: path)
         }.value
     }
 
-    static func parseLsOutput(_ output: String, remotePath: String) -> [FileItem] {
+    /// Keep link metadata from ls, but resolve directory links with the shell's
+    /// -d test. One SSH round-trip, including hidden entries; no per-link ssh.
+    /// The trailing slash also makes ls reject files and follow directory links.
+    static func directoryListingCommand(_ path: String) -> String {
+        let directory = shellQuote(path.hasSuffix("/") ? path : path + "/")
+        let script = "LC_ALL=C ls -la --quoting-style=literal --time-style=+'%Y-%m-%d %H:%M' -- \(directory)"
+            + " && printf '\\000'"
+            + " && for entry in \(directory)* \(directory).[!.]* \(directory)..?*; do"
+            + " if [ -L \"$entry\" ] && [ -d \"$entry\" ]; then"
+            + " printf '%s\\000' \"${entry##*/}\"; fi; done"
+        // SSH invokes the user's login shell; zsh otherwise rejects unmatched globs.
+        return "sh -c \(shellQuote(script))"
+    }
+
+    /// NUL separates the ls listing from NUL-delimited directory-link basenames.
+    static func parseDirectoryListing(_ output: String, remotePath: String) -> [FileItem] {
+        let sections = output.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false)
+        let directorySymlinks = sections.count == 2
+            ? Set(sections[1].split(separator: "\0").map(String.init)) : []
+        return parseLsOutput(String(sections[0]), remotePath: remotePath,
+                             directorySymlinks: directorySymlinks)
+    }
+
+    static func parseLsOutput(_ output: String, remotePath: String,
+                              directorySymlinks: Set<String> = []) -> [FileItem] {
         var items: [FileItem] = []
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HH:mm"
@@ -229,7 +253,7 @@ class SFTPFS: VirtualFS {
             let childPath = remotePath == "/" ? "/" + name : remotePath + "/" + name
             items.append(FileItem(
                 id: UUID(), name: name, path: childPath,
-                isDirectory: isDir || (isSymlink && perms.hasSuffix("x")),
+                isDirectory: isDir || (isSymlink && directorySymlinks.contains(name)),
                 isArchive: FileItem.isArchiveFileName(name), size: size, modified: modified,
                 isHidden: name.hasPrefix("."), isSymlink: isSymlink, permissions: perms
             ))
