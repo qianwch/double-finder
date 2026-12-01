@@ -5,7 +5,7 @@ import Foundation
 @MainActor
 final class ExternalFileWorkspace {
     let rootDirectory: URL
-    private var copies: [FileReference: URL] = [:]
+    private var copies: [FileReference: [URL]] = [:]
     private var loads: [FileReference: Task<URL, Error>] = [:]
     private var isClosed = false
 
@@ -16,15 +16,18 @@ final class ExternalFileWorkspace {
         rootDirectory = parentDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     }
 
-    func existingCopy(for reference: FileReference) -> URL? {
-        guard let url = copies[reference], FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return url
+    func existingCopy(for request: FileContentRequest, preservingEditsAt paths: Set<String> = []) -> URL? {
+        // Earlier windows can still be edited after a newer copy was opened.
+        copies[request.reference]?.reversed().first {
+            paths.contains($0.path) && FileManager.default.fileExists(atPath: $0.path)
+        }
     }
 
-    func materialize(_ request: FileContentRequest, using fs: VirtualFS) async throws -> URL {
+    func materialize(_ request: FileContentRequest, using fs: VirtualFS,
+                     preservingEditsAt paths: Set<String> = []) async throws -> URL {
         try Task.checkCancellation()
         guard !isClosed else { throw CancellationError() }
-        if let url = existingCopy(for: request.reference) { return url }
+        if let url = existingCopy(for: request, preservingEditsAt: paths) { return url }
         if let load = loads[request.reference] {
             let url = try await load.value
             try Task.checkCancellation()
@@ -41,7 +44,7 @@ final class ExternalFileWorkspace {
                 try await load.value
             } onCancel: { load.cancel() }
             try Task.checkCancellation()
-            copies[request.reference] = url
+            copies[request.reference, default: []].append(url)
             return url
         } catch {
             await Task.detached { try? FileManager.default.removeItem(at: directory) }.value

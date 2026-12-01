@@ -914,7 +914,7 @@ class MainViewController: NSViewController {
         }
     }
 
-    /// External-open and F4 share a run-owned copy. Reopening never overwrites edits.
+    /// External-open and F4 fetch fresh content unless local edits are pending.
     private func openMaterializedFile(_ item: FileItem, using fs: VirtualFS,
                                       endpointID: FileEndpointID, remote: RemoteSession?, inEditor: Bool) {
         guard !isPreparingToQuit, let window = sheetHost() else { return }
@@ -930,14 +930,18 @@ class MainViewController: NSViewController {
                 }
             }
         }
-        if let url = externalFileWorkspace.existingCopy(for: reference) { launch(url); return }
         let request = FileContentRequest(reference: reference, size: item.size, modified: item.modified)
+        let pendingEdits = Set(remoteEditWatcher.pendingChanges().map(\.tempPath))
+        if let url = externalFileWorkspace.existingCopy(for: request, preservingEditsAt: pendingEdits) {
+            launch(url)
+            return
+        }
         let op = FileOperation(type: .copy, sources: [item.path], destination: nil)
         op.customTitle = tr("Downloading")
         op.indeterminate = true
         var localURL: URL?
         op.perItemOperation = { [externalFileWorkspace] _ in
-            localURL = try await externalFileWorkspace.materialize(request, using: fs)
+            localURL = try await externalFileWorkspace.materialize(request, using: fs, preservingEditsAt: pendingEdits)
         }
         runOperation(op, on: window) { [weak op] in
             guard let op, !op.cancelRequested, op.failures.isEmpty, let url = localURL else { return }
