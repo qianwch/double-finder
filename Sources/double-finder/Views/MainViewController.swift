@@ -327,6 +327,7 @@ class MainViewController: NSViewController {
         case .matchOther: matchOtherPanelToActive()
         case .openTerminal: actionOpenTerminal()
         case .checkForUpdates: checkForUpdates_menu()
+        case .finishRemoteEditing: actionFinishRemoteEditing_menu()
         }
     }
 
@@ -896,7 +897,7 @@ class MainViewController: NSViewController {
     }
 
     private func confirmRemoteOpen(_ item: FileItem, in panelVC: PanelViewController) {
-        guard !isPreparingToQuit, let window = sheetHost() else { return }
+        guard !isPreparingToQuit, !isHandlingEditWriteBack, let window = sheetHost() else { return }
         let panel = panelVC.panelState
         let fs = panel.fs, remote = panel.remote, endpointID = panel.fileEndpointID
         let alert = NSAlert()
@@ -917,7 +918,7 @@ class MainViewController: NSViewController {
     /// External-open and F4 fetch fresh content unless local edits are pending.
     private func openMaterializedFile(_ item: FileItem, using fs: VirtualFS,
                                       endpointID: FileEndpointID, remote: RemoteSession?, inEditor: Bool) {
-        guard !isPreparingToQuit, let window = sheetHost() else { return }
+        guard !isPreparingToQuit, !isHandlingEditWriteBack, let window = sheetHost() else { return }
         let reference = FileReference(endpointID: endpointID, path: item.path)
         let launch: (URL) -> Void = { [weak self] url in
             guard let self else { return }
@@ -1239,6 +1240,63 @@ class MainViewController: NSViewController {
             baselineModified: mod, baselineSize: size, upload: upload))
     }
 
+    @objc func actionFinishRemoteEditing_menu() {
+        guard canBeginExternalFileTermination, let window = sheetHost() else { NSSound.beep(); return }
+        let entries = externalFileWorkspace.openCopies.map { copy in
+            FinishEditingSheet.Entry(localURL: copy.localURL, sourcePath: copy.reference.path,
+                                     serverLabel: remoteEditWatcher.sessions.first { $0.tempPath == copy.localURL.path }?.serverLabel ?? "",
+                                     openedAt: copy.openedAt)
+        }
+        guard !entries.isEmpty else {
+            let alert = NSAlert()
+            alert.messageText = tr("No remote files are open.")
+            alert.beginSheetModal(for: window)
+            return
+        }
+        isHandlingEditWriteBack = true
+        let sheet = FinishEditingSheet(entries: entries)
+        let done = keepAlive(sheet)
+        sheet.beginSheet(on: window) { [weak self] entry in
+            done()
+            guard let self else { return }
+            guard let entry else { self.isHandlingEditWriteBack = false; return }
+            // Let AppKit detach the selector before any follow-up alert.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                Task { @MainActor [self] in
+                    defer { self.isHandlingEditWriteBack = false }
+                    let finished = await self.externalFileWorkspace.finishEditing(
+                        localURL: entry.localURL, watcher: self.remoteEditWatcher,
+                        decide: { session in
+                            let alert = NSAlert()
+                            if !session.supportsUpload {
+                                alert.messageText = tr("“%@” was changed. Discard its local changes?", (session.remotePath as NSString).lastPathComponent)
+                                alert.informativeText = tr("This source does not support uploading changes. Finishing will delete this local copy.")
+                                alert.addButton(withTitle: tr("Discard and Finish"))
+                                alert.addButton(withTitle: tr("Cancel"))
+                                return alert.runModal() == .alertFirstButtonReturn ? .discard : .cancel
+                            }
+                            alert.messageText = tr("“%@” was changed. Upload it back to %@?",
+                                                   (session.remotePath as NSString).lastPathComponent, session.serverLabel)
+                            alert.informativeText = tr("The temporary copy will be deleted after finishing. Cancel to keep editing.")
+                            alert.addButton(withTitle: tr("Upload and Finish"))
+                            alert.addButton(withTitle: tr("Discard and Finish"))
+                            alert.addButton(withTitle: tr("Cancel"))
+                            switch alert.runModal() {
+                            case .alertFirstButtonReturn: return .upload
+                            case .alertSecondButtonReturn: return .discard
+                            default: return .cancel
+                            }
+                        }, onError: { error in self.presentEditWriteBackError(error) })
+                    if finished {
+                        self.activePanelVC.panelState.refresh()
+                        self.inactivePanelVC.panelState.refresh()
+                    }
+                }
+            }
+        }
+    }
+
     /// On reactivation, offer to upload saved edits without interrupting another sheet.
     @objc private func handleEditWriteBack() {
         guard !isPreparingToQuit, !isHandlingEditWriteBack,
@@ -1271,15 +1329,17 @@ class MainViewController: NSViewController {
             case .alertSecondButtonReturn: return .discard
             default: return .cancel
             }
-        }, onError: { error in
-            // A modal error completes before terminateLater replies; a sheet
-            // could otherwise be left attached after a cancelled quit.
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = tr((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-            alert.informativeText = tr("The temporary copy has been kept. You can try again later.")
-            alert.runModal()
-        })
+        }, onError: { error in self.presentEditWriteBackError(error) })
+    }
+
+    private func presentEditWriteBackError(_ error: Error) {
+        // A modal error completes before terminateLater replies; a sheet
+        // could otherwise be left attached after a cancelled quit.
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = tr((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        alert.informativeText = tr("The temporary copy has been kept. You can try again later.")
+        alert.runModal()
     }
 
     var canBeginExternalFileTermination: Bool {

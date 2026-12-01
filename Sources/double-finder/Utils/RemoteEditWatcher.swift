@@ -9,6 +9,7 @@ struct RemoteEditSession {
     var baselineModified: Date  // temp file mtime at download time
     var baselineSize: Int64     // temp file size at download time
     let upload: (_ tempPath: String, _ remotePath: String) async throws -> Void
+    var supportsUpload = true
 }
 
 /// Pure helpers (no I/O) for write-back decisions.
@@ -71,9 +72,10 @@ final class RemoteEditWatcher {
     /// Resolve one pass. A save made during an upload stays pending for the next
     /// pass: baseline only the immutable bytes actually handed to the backend.
     @MainActor
-    func resolveChanges(decide: (RemoteEditSession) async -> Decision,
+    func resolveChanges(tempPaths: Set<String>? = nil,
+                        decide: (RemoteEditSession) async -> Decision,
                         onError: (Error) -> Void) async -> Bool {
-        for session in pendingChanges() {
+        for session in pendingChanges() where tempPaths == nil || tempPaths!.contains(session.tempPath) {
             switch await decide(session) {
             case .cancel: return false
             case .discard:

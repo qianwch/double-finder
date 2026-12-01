@@ -56,7 +56,7 @@ enum AppCommand: String, CaseIterable {
     case refresh, copy, move, newDir, delete, pack, extract, find, multiRename
     case sftp, swap, branch, tree, commandLine, rename, quickLook
     case viewFull, viewBrief, viewThumbnails, filter, selectAll, newTab, closeTab
-    case openInOther, matchOther, openTerminal, checkForUpdates
+    case openInOther, matchOther, openTerminal, checkForUpdates, finishRemoteEditing
 
     var label: String {
         switch self {
@@ -87,6 +87,7 @@ enum AppCommand: String, CaseIterable {
         case .matchOther: return "Same Folder as Active in Other Panel"
         case .openTerminal: return "Open in Terminal"
         case .checkForUpdates: return "Check for Updates…"
+        case .finishRemoteEditing: return "Finish Editing Remote File…"
         }
     }
 
@@ -205,6 +206,7 @@ enum AppCommand: String, CaseIterable {
         case .matchOther: return "⌘="
         case .openTerminal: return "⌘⇧T"
         case .checkForUpdates: return "—"
+        case .finishRemoteEditing: return "—"
         }
     }
 }

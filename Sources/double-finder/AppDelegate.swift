@@ -183,6 +183,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fileMenu.addItem(.separator())
         fileMenu.addItem(item("Quick Look", #selector(menuQuickLook), fkey(3), [], .quickLook))
         fileMenu.addItem(item("Edit", #selector(menuOpenInEditor), fkey(4), []))
+        fileMenu.addItem(item("Finish Editing Remote File…", #selector(menuFinishRemoteEditing)))
         fileMenu.addItem(item("Get Info", #selector(menuGetInfo), "i"))
         fileMenu.addItem(.separator())
         fileMenu.addItem(item("Copy to Other Panel", #selector(menuCopy), fkey(5), [], .copy))
@@ -572,6 +573,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         mainVC()?.perform(#selector(MainViewController.actionOpenInEditor_menu))
     }
+    @objc private func menuFinishRemoteEditing() { mainVC()?.perform(#selector(MainViewController.actionFinishRemoteEditing_menu)) }
     @objc private func menuGetInfo() { mainVC()?.perform(#selector(MainViewController.actionGetInfo)) }
     @objc private func menuMoveToTrash() { mainVC()?.perform(#selector(MainViewController.actionMoveToTrash_menu)) }
     @objc private func menuNextTab() { mainVC()?.activePanelVC.nextTab() }
