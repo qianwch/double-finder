@@ -57,7 +57,7 @@ class SFTPFS: VirtualFS {
     /// message). Used by operations that must report failure (server-side cp/mv)
     /// rather than fire-and-forget.
     @discardableResult
-    private func sshChecked(_ command: String, cancellation: SSHProcessBox? = nil) throws -> String {
+    func sshChecked(_ command: String, cancellation: SSHProcessBox? = nil) throws -> String {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         proc.arguments = sshArgs(command)
@@ -197,7 +197,22 @@ class SFTPFS: VirtualFS {
             // unresolvable host) or an unlistable path must throw — carrying stderr as the
             // message — instead of returning empty stdout, which would silently show an
             // empty directory and hide the real failure.
-            let output = try sshChecked(Self.directoryListingCommand(path))
+            let command = Self.directoryListingCommand(path)
+            let output: String
+            do {
+                output = try sshChecked(command)
+            } catch {
+                let failure = error as NSError
+                let message = failure.localizedDescription.lowercased()
+                let transportErrors = ["connection closed", "connection reset", "broken pipe",
+                                       "connection timed out", "operation timed out", "connection refused",
+                                       "no route to host", "network is unreachable", "mux_client_request_session:"]
+                guard failure.domain == "SFTPFS", failure.code == 255,
+                      transportErrors.contains(where: { message.contains($0) }) else { throw error }
+                // Each invocation starts a fresh ssh (including ProxyCommand).
+                // Replay only this read, once; writes may already have committed.
+                output = try sshChecked(command)
+            }
             return Self.parseDirectoryListing(output, remotePath: path)
         }.value
     }
