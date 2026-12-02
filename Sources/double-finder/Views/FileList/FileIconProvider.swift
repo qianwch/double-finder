@@ -29,7 +29,7 @@ final class FileIconProvider {
         if let cached = cache[key] { return cached }
 
         // Cache miss: return the generic placeholder immediately…
-        let placeholder = genericPlaceholder(side: side)
+        let placeholder = genericPlaceholder(side: side, isSymlink: item.isSymlink)
 
         // …and enqueue background resolution if not already pending / running.
         if !pending.contains(key) {
@@ -104,8 +104,8 @@ final class FileIconProvider {
     /// Keys for which a background operation is already pending or running.
     private var pending: Set<String> = []
 
-    /// Generic placeholder images indexed by side length (resolved once per size).
-    private var placeholderCache: [CGFloat: NSImage] = [:]
+    /// Generic placeholders indexed by side length and link identity.
+    private var placeholderCache: [String: NSImage] = [:]
 
     /// Background operation queue — at most 4 resolutions run concurrently.
     private let queue: OperationQueue = {
@@ -123,23 +123,27 @@ final class FileIconProvider {
     /// churn); by extension it's a handful of each. Directories share one folder
     /// icon. QuickLook thumbnails stay per-path ("path|side") — they show content.
     private func cacheKey(item: FileItem, side: CGFloat, thumbnail: Bool) -> String {
-        if thumbnail { return "\(item.path)|\(Int(side))" }
+        // Keep the link variant after the last pipe so per-path pruning still
+        // extracts the original path, and ordinary entries never inherit a badge.
+        let variant = "\(Int(side))\(item.isSymlink ? ":link" : "")"
+        if thumbnail { return "\(item.path)|\(variant)" }
         if item.isDirectory {
             // Bundles are directories with their own icon, so they can't share
             // the one folder bitmap — key them per path like thumbnails do.
             return FileItem.isPackageFileName(item.name)
-                ? "\(item.path)|\(Int(side))"
-                : "ext:/dir|\(Int(side))"
+                ? "\(item.path)|\(variant)"
+                : "ext:/dir|\(variant)"
         }
-        return "ext:\((item.name as NSString).pathExtension.lowercased())|\(Int(side))"
+        return "ext:\((item.name as NSString).pathExtension.lowercased())|\(variant)"
     }
 
     /// Returns (and memoises) a generic placeholder at the requested size.
-    private func genericPlaceholder(side: CGFloat) -> NSImage {
-        if let existing = placeholderCache[side] { return existing }
+    private func genericPlaceholder(side: CGFloat, isSymlink: Bool) -> NSImage {
+        let key = "\(side):\(isSymlink)"
+        if let existing = placeholderCache[key] { return existing }
         let raw = NSWorkspace.shared.icon(for: .data)
-        let placeholder = fileIconResized(raw, to: side)
-        placeholderCache[side] = placeholder
+        let placeholder = fileIconResized(raw, to: side, symlinkBadge: isSymlink)
+        placeholderCache[key] = placeholder
         return placeholder
     }
 
@@ -163,7 +167,8 @@ final class FileIconProvider {
 /// Renders `source` into a fixed `side × side` bitmap.
 /// Marked nonisolated so it can be called both from @MainActor code and from
 /// background `Operation.main()` without a concurrency error.
-func fileIconResized(_ source: NSImage, to side: CGFloat, preserveAspectRatio: Bool = false) -> NSImage {
+func fileIconResized(_ source: NSImage, to side: CGFloat, preserveAspectRatio: Bool = false,
+                     symlinkBadge: Bool = false) -> NSImage {
     let size = NSSize(width: side, height: side)
     // Flatten to a CGImage first (definite top-left orientation). System icons —
     // folders in particular — are returned as flip-sensitive images that bake in
@@ -186,6 +191,39 @@ func fileIconResized(_ source: NSImage, to side: CGFloat, preserveAspectRatio: B
         NSImage(cgImage: cg, size: size).draw(in: destination, from: .zero, operation: .sourceOver, fraction: 1.0)
     } else {
         source.draw(in: destination, from: .zero, operation: .sourceOver, fraction: 1.0)
+    }
+    if symlinkBadge {
+        // A fixed white backing and black arrow remain legible on light/dark
+        // rows and content thumbnails. Draw in unflipped image coordinates.
+        let badgeSide = min(side, max(9, side * 0.42))
+        let badgeRect = NSRect(x: 0, y: 0, width: badgeSide, height: badgeSide)
+        let backing = NSBezierPath(roundedRect: badgeRect.insetBy(dx: 0.5, dy: 0.5),
+                                   xRadius: 1.5, yRadius: 1.5)
+        NSColor.white.setFill()
+        backing.fill()
+        NSColor.black.withAlphaComponent(0.55).setStroke()
+        backing.lineWidth = 0.6
+        backing.stroke()
+        let arrow = NSBezierPath()
+        func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+            NSPoint(x: x * badgeSide, y: y * badgeSide)
+        }
+        arrow.move(to: point(0.18, 0.18))
+        arrow.line(to: point(0.18, 0.43))
+        arrow.curve(to: point(0.43, 0.68), controlPoint1: point(0.18, 0.60),
+                    controlPoint2: point(0.26, 0.68))
+        arrow.line(to: point(0.60, 0.68))
+        arrow.line(to: point(0.60, 0.86))
+        arrow.line(to: point(0.88, 0.59))
+        arrow.line(to: point(0.60, 0.32))
+        arrow.line(to: point(0.60, 0.50))
+        arrow.line(to: point(0.43, 0.50))
+        arrow.curve(to: point(0.35, 0.42), controlPoint1: point(0.37, 0.50),
+                    controlPoint2: point(0.35, 0.48))
+        arrow.line(to: point(0.35, 0.18))
+        arrow.close()
+        NSColor.black.setFill()
+        arrow.fill()
     }
     img.unlockFocus()
     return img
@@ -238,7 +276,10 @@ private final class IconOperation: Operation, @unchecked Sendable {
         } else if fm.fileExists(atPath: path) {
             // NSWorkspace.icon(forFile:) is documented to be safe off main in
             // macOS 10.6+.
-            raw = NSWorkspace.shared.icon(forFile: path)
+            // Resolve the target before asking Workspace so its native alias
+            // badge is not combined with our consistent local/remote badge.
+            let iconPath = item.isSymlink ? URL(fileURLWithPath: path).resolvingSymlinksInPath().path : path
+            raw = NSWorkspace.shared.icon(forFile: iconPath)
         } else {
             // Remote and archive paths do not exist on the local filesystem.
             // Resolve their registered type icon without downloading the file;
@@ -272,13 +313,18 @@ private final class IconOperation: Operation, @unchecked Sendable {
         }
         semaphore.wait()
         guard !isCancelled else { return }
-        deliver(resolved ?? NSWorkspace.shared.icon(forFile: path))
+        if let resolved {
+            deliver(resolved)
+        } else {
+            resolveWorkspaceIcon()
+        }
     }
 
     // MARK: Delivery
 
     private func deliver(_ image: NSImage) {
-        let resized = fileIconResized(image, to: side, preserveAspectRatio: wantThumbnail)
+        let resized = fileIconResized(image, to: side, preserveAspectRatio: wantThumbnail,
+                                     symlinkBadge: item.isSymlink)
         let capturedPath = path
         let capturedOnComplete = onComplete
         DispatchQueue.main.async {

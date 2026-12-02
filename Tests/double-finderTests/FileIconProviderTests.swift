@@ -170,6 +170,42 @@ final class FileIconProviderTests: XCTestCase {
 
     // MARK: - Test 5: cancelOffscreen drops pending requests
 
+    /// A link must remain visibly distinct even when its type icon is shared
+    /// with an ordinary entry, including before asynchronous loading finishes.
+    func testSymlinksRemainDistinctFromOrdinaryEntries() async throws {
+        for (directory, thumbnail) in [(true, false), (false, false), (false, true)] {
+            let provider = await MainActor.run { FileIconProvider() }
+            let root = "/double-finder-nonlocal-\(UUID().uuidString)"
+            let ordinary = FileItem(
+                id: UUID(), name: "ordinary.txt", path: "\(root)/ordinary.txt",
+                isDirectory: directory, isArchive: false, size: 0, modified: Date(),
+                isHidden: false, isSymlink: false, permissions: "")
+            let link = FileItem(
+                id: UUID(), name: "link.txt", path: "\(root)/link.txt",
+                isDirectory: directory, isArchive: false, size: 0, modified: Date(),
+                isHidden: false, isSymlink: true, permissions: "")
+            let ready = XCTestExpectation(description: "Both ordinary and link icons resolved")
+            ready.expectedFulfillmentCount = 2
+            await MainActor.run {
+                provider.onReady = { _ in ready.fulfill() }
+                let plain = provider.icon(for: ordinary, side: 16, wantThumbnail: thumbnail)
+                let badged = provider.icon(for: link, side: 16, wantThumbnail: thumbnail)
+                XCTAssertNotEqual(plain.tiffRepresentation, badged.tiffRepresentation,
+                                  "Link placeholders must already carry a visible badge")
+            }
+            await fulfillment(of: [ready], timeout: 5)
+            await MainActor.run {
+                let plain = provider.icon(for: ordinary, side: 16, wantThumbnail: thumbnail)
+                let badged = provider.icon(for: link, side: 16, wantThumbnail: thumbnail)
+                XCTAssertNotEqual(plain.tiffRepresentation, badged.tiffRepresentation,
+                                  "A shared type icon must not erase the link badge")
+                provider.retainCached(paths: [ordinary.path, link.path])
+                XCTAssertTrue(badged === provider.icon(for: link, side: 16, wantThumbnail: thumbnail))
+                XCTAssertTrue(plain === provider.icon(for: ordinary, side: 16, wantThumbnail: thumbnail))
+            }
+        }
+    }
+
     /// Remote/archived files have no local path, but must still use their
     /// registered file-type icon rather than caching the generic paper icon.
     func testNonlocalFilesUseFileTypeIcons() async throws {
