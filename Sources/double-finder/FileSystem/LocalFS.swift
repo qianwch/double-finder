@@ -35,13 +35,17 @@ class LocalFS: VirtualFS {
         return try await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             let url = URL(fileURLWithPath: path)
+            // URL-based enumeration rejects a final symlink on macOS. Resolve
+            // only for reading; rows must stay under the requested link path.
+            let linkedDirectory = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+            let listingURL = linkedDirectory ? url.resolvingSymlinksInPath() : url
 
             let keys: [URLResourceKey] = [
                 .isDirectoryKey, .fileSizeKey, .contentModificationDateKey,
                 .isHiddenKey, .isSymbolicLinkKey, .addedToDirectoryDateKey, .creationDateKey
             ]
             let contents = try fm.contentsOfDirectory(
-                at: url, includingPropertiesForKeys: keys, options: []
+                at: listingURL, includingPropertiesForKeys: keys, options: []
             )
 
             var items: [FileItem] = []
@@ -49,8 +53,13 @@ class LocalFS: VirtualFS {
                 let resourceValues = try? fileURL.resourceValues(forKeys: Set(keys))
 
                 let name = fileURL.lastPathComponent
-                let isDir = resourceValues?.isDirectory ?? false
                 let isSymlink = resourceValues?.isSymbolicLink ?? false
+                var isDir = resourceValues?.isDirectory ?? false
+                if isSymlink {
+                    var targetIsDirectory: ObjCBool = false
+                    isDir = fm.fileExists(atPath: fileURL.path, isDirectory: &targetIsDirectory)
+                        && targetIsDirectory.boolValue
+                }
                 let size = Int64(resourceValues?.fileSize ?? 0)
                 let modified = resourceValues?.contentModificationDate ?? Date()
                 let isHidden = resourceValues?.isHidden ?? name.hasPrefix(".")
@@ -59,7 +68,7 @@ class LocalFS: VirtualFS {
                 var item = FileItem(
                     id: UUID(),
                     name: name,
-                    path: fileURL.path,
+                    path: url.appendingPathComponent(name).path,
                     isDirectory: isDir,
                     isArchive: isArchive,
                     size: size,
