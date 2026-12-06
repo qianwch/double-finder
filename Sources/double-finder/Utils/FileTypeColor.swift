@@ -39,9 +39,17 @@ enum AppSettings {
         set { UserDefaults.standard.set(newValue, forKey: "ColorByType") }
     }
 
-    static var viewMode: FileViewMode {
-        get { FileViewMode(rawValue: UserDefaults.standard.integer(forKey: "ViewMode")) ?? .full }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "ViewMode") }
+    static func viewMode(for side: PanelSide, in defaults: UserDefaults = .standard) -> FileViewMode {
+        if let raw = defaults.object(forKey: side.prefix + "ViewMode") as? Int,
+           let mode = FileViewMode(rawValue: raw) {
+            return mode
+        }
+        // Older versions stored one mode for both panels.
+        return FileViewMode(rawValue: defaults.integer(forKey: "ViewMode")) ?? .full
+    }
+
+    static func setViewMode(_ mode: FileViewMode, for side: PanelSide, in defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: side.prefix + "ViewMode")
     }
 
     /// Sort folders ahead of files (TC default). When false, files and folders
@@ -378,7 +386,7 @@ enum CommandLineColorRole: String, CaseIterable {
 
 // MARK: - NSColor hex helpers
 
-private extension NSColor {
+extension NSColor {
     convenience init?(hexString: String) {
         guard hexString.count == 6,
               let r = UInt8(hexString.prefix(2), radix: 16),
@@ -387,7 +395,7 @@ private extension NSColor {
         self.init(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
     }
 
-    var hexString: String {
+    fileprivate var hexString: String {
         guard let c = usingColorSpace(.sRGB) else { return "808080" }
         let r = Int(max(0, min(1, c.redComponent)) * 255 + 0.5)
         let g = Int(max(0, min(1, c.greenComponent)) * 255 + 0.5)
@@ -484,7 +492,7 @@ enum FileTypeColor {
     }
 }
 
-/// Which panel a view belongs to — keys per-panel settings (view size).
+/// Which panel a view belongs to — keys its view mode and size.
 enum PanelSide {
     case left, right
     var prefix: String { self == .left ? "Left" : "Right" }

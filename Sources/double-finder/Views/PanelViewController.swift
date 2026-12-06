@@ -27,16 +27,14 @@ class PanelViewController: NSViewController {
     /// Status-bar "view size" slider: drives icon size + list font size together.
     private var zoomSlider: NSSlider!
 
-    /// Left or right panel — keys the per-panel view size (set by MainViewController).
-    var side: PanelSide = .left {
-        didSet { fileTableView?.side = side; syncZoomSlider() }
-    }
+    let side: PanelSide
     private var headerView: AppearanceAwareView!
 
     weak var panelDelegate: PanelViewControllerDelegate?
 
-    init(panelState: PanelState) {
+    init(panelState: PanelState, side: PanelSide) {
         self.panelState = panelState
+        self.side = side
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -219,6 +217,8 @@ class PanelViewController: NSViewController {
 
         // File list view (owner-drawn)
         fileTableView = FileListView()
+        fileTableView.side = side
+        fileTableView.viewMode = AppSettings.viewMode(for: side)
         fileTableView.translatesAutoresizingMaskIntoConstraints = false
         fileTableView.fileDelegate = self
         view.addSubview(fileTableView)
@@ -245,9 +245,8 @@ class PanelViewController: NSViewController {
         statusBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statusBar)
 
-        // View-size slider (right end of the status bar). One shared setting for
-        // both panels: the other panel's slider follows via syncZoomSlider().
-        zoomSlider = NSSlider(value: Double(AppSettings.iconSize),
+        // View-size slider (right end of the status bar).
+        zoomSlider = NSSlider(value: Double(AppSettings.iconSize(for: side)),
                               minValue: Double(AppSettings.zoomIconMin), maxValue: Double(AppSettings.zoomIconMax),
                               target: self, action: #selector(zoomChanged(_:)))
         zoomSlider.numberOfTickMarks = (AppSettings.zoomIconMax - AppSettings.zoomIconMin) / AppSettings.zoomIconStep + 1

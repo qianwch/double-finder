@@ -27,6 +27,38 @@ enum DiffEngine {
         return pairChanges(script)
     }
 
+    /// Changed graphemes as UTF-16 ranges for AppKit. Trim the common edges first
+    /// so a short edit inside a long line still gets an exact highlight.
+    static func inlineChanges(left: String, right: String) -> (left: [NSRange], right: [NSRange]) {
+        var a = left[...], b = right[...]
+        while let c = a.first, c == b.first { a.removeFirst(); b.removeFirst() }
+        while let c = a.last, c == b.last { a.removeLast(); b.removeLast() }
+
+        func whole(_ part: Substring, in line: String) -> [NSRange] {
+            part.isEmpty ? [] : [NSRange(part.startIndex..<part.endIndex, in: line)]
+        }
+        // CollectionDifference can be quadratic for wholly unrelated lines.
+        guard !a.isEmpty, !b.isEmpty, a.utf8.count <= 1024, b.utf8.count <= 1024 else {
+            return (whole(a, in: left), whole(b, in: right))
+        }
+        let edits = Array(b).difference(from: Array(a))
+        func ranges(_ changes: [CollectionDifference<Character>.Change], in part: Substring,
+                    line: String) -> [NSRange] {
+            var offsets = IndexSet()
+            for change in changes {
+                switch change {
+                case .remove(let offset, _, _), .insert(let offset, _, _): offsets.insert(offset)
+                }
+            }
+            return offsets.rangeView.map { run in
+                let start = part.index(part.startIndex, offsetBy: run.lowerBound)
+                let end = part.index(start, offsetBy: run.count)
+                return NSRange(start..<end, in: line)
+            }
+        }
+        return (ranges(edits.removals, in: a, line: left), ranges(edits.insertions, in: b, line: right))
+    }
+
     /// Myers greedy diff; returns nil when the edit distance exceeds the cap.
     private static func myers(_ a: [String], _ b: [String]) -> [Row]? {
         let n = a.count, m = b.count

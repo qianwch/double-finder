@@ -9,7 +9,8 @@ final class GeneralSettingsView: SettingsPaneView {
     private var terminalPopup: NSPopUpButton!
     private var editorPopup: NSPopUpButton!
     private var languagePopup: NSPopUpButton!
-    private var viewPopup: NSPopUpButton!
+    private let leftViewPopup = NSPopUpButton()
+    private let rightViewPopup = NSPopUpButton()
     private var foldersCheckbox: NSButton!
     private var trashCheckbox: NSButton!
     private let adbPathLabel = NSTextField(wrappingLabelWithString: "")
@@ -76,7 +77,7 @@ final class GeneralSettingsView: SettingsPaneView {
 
     init(onChange: @escaping () -> Void, terminals: [String], editors: [String] = []) {
         self.onChange = onChange
-        super.init(labelTitles: [tr("Language:"), tr("Terminal app:"), tr("Editor app:"), tr("Default view:")])
+        super.init(labelTitles: [tr("Language:"), tr("Terminal app:"), tr("Editor app:"), tr("Left view:"), tr("Right view:")])
 
         // Language
         let langPop = NSPopUpButton()
@@ -101,12 +102,12 @@ final class GeneralSettingsView: SettingsPaneView {
         editorPop.target = self; editorPop.action = #selector(changeEditor(_:))
         self.editorPopup = editorPop
 
-        // Default view
-        let viewPop = NSPopUpButton()
-        viewPop.addItems(withTitles: [tr("Full Details"), tr("Brief"), tr("Thumbnails")])
-        viewPop.selectItem(at: AppSettings.viewMode.rawValue)
-        viewPop.target = self; viewPop.action = #selector(changeViewMode(_:))
-        self.viewPopup = viewPop
+        for popup in [leftViewPopup, rightViewPopup] {
+            popup.addItems(withTitles: [tr("Full Details"), tr("Brief"), tr("Thumbnails")])
+            popup.target = self
+            popup.action = #selector(changeViewMode(_:))
+        }
+        reloadViewModes()
 
         // Folders first
         let foldersBox = NSButton(checkboxWithTitle: tr("Show folders before files"), target: self, action: #selector(toggleFolders(_:)))
@@ -132,7 +133,8 @@ final class GeneralSettingsView: SettingsPaneView {
             SettingsRow.control(adbButtons, labelWidth: labelWidth),
         ])
         addCard(title: tr("File List"), rows: [
-            SettingsRow.labeled(tr("Default view:"), viewPop, labelWidth: labelWidth),
+            SettingsRow.labeled(tr("Left view:"), leftViewPopup, labelWidth: labelWidth),
+            SettingsRow.labeled(tr("Right view:"), rightViewPopup, labelWidth: labelWidth),
             SettingsRow.control(foldersBox, labelWidth: labelWidth),
         ])
         addCard(title: tr("File Operations"), rows: [
@@ -162,8 +164,14 @@ final class GeneralSettingsView: SettingsPaneView {
     @objc private func changeLanguage(_ s: NSPopUpButton) {
         Localizer.shared.setLanguage(Language.allCases[s.indexOfSelectedItem]); onChange()
     }
-    @objc private func changeViewMode(_ s: NSPopUpButton) {
-        AppSettings.viewMode = FileViewMode(rawValue: s.indexOfSelectedItem) ?? .full; onChange()
+    private func reloadViewModes() {
+        leftViewPopup.selectItem(at: AppSettings.viewMode(for: .left).rawValue)
+        rightViewPopup.selectItem(at: AppSettings.viewMode(for: .right).rawValue)
+    }
+    @objc private func changeViewMode(_ sender: NSPopUpButton) {
+        guard let mode = FileViewMode(rawValue: sender.indexOfSelectedItem) else { return }
+        AppSettings.setViewMode(mode, for: sender === leftViewPopup ? .left : .right)
+        onChange()
     }
     @objc private func toggleFolders(_ s: NSButton) { AppSettings.foldersFirst = (s.state == .on); onChange() }
     @objc private func toggleConfirmTrash(_ s: NSButton) { AppSettings.confirmTrash = (s.state == .on) }
@@ -187,7 +195,7 @@ extension GeneralSettingsView: SettingsPaneReloadable {
         if let idx = Language.allCases.firstIndex(of: Localizer.shared.storedSelection) {
             languagePopup.selectItem(at: idx)
         }
-        viewPopup.selectItem(at: AppSettings.viewMode.rawValue)
+        reloadViewModes()
         foldersCheckbox.state = AppSettings.foldersFirst ? .on : .off
         trashCheckbox.state = AppSettings.confirmTrash ? .on : .off
         Self.fillAppPopup(terminalPopup, fixed: terminalNames.map { ($0, $0) },

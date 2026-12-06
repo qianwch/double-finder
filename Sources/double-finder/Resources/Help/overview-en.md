@@ -27,10 +27,10 @@ Browse zip / tar / 7z / rar and more like folders — just press Return on them.
 Press **F4** on an S3 or SFTP file to edit a local copy. After you save and switch back to Double Finder, it offers to upload your changes back to the server.
 
 **Find & Sync**
-**⌘⇧F** finds files by name or content. The Commands menu offers directory compare & synchronize.
+**⌘⇧F** finds files by name or content. The Commands menu offers directory comparison and synchronization. Select a file in each panel and choose **Commands → Compare by Content** to see text changes side by side or check whether two binary files match. Each text pane highlights its file type. Choose **Context lines** to show three lines around each change, or click the overview on the left to jump to a location.
 
 **View**
-**⌘1 / ⌘2 / ⌘3** switch Full / Brief / Thumbnail views. **⌘⇧D** toggles the directory tree; **⌘⇧B** flattens a subtree (branch view).
+Click a panel and press **⌘1 / ⌘2 / ⌘3** to switch it to Full, Brief, or Thumbnails. Each panel remembers its own view. **⌘⇧D** toggles the directory tree; **⌘⇧B** flattens a subtree (branch view).
 
 **Settings & Language**
 Open Settings with **⌘,**. The General tab has a **Language** menu — Double Finder ships Chinese, Japanese, English, Korean, German, and French, switchable live.

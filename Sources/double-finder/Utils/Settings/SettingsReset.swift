@@ -16,7 +16,8 @@ enum SettingsReset {
     /// Category id (matching `SettingsCategory.id`) → the fixed keys it owns.
     static let keysByCategory: [String: [String]] = [
         "general": [
-            "ViewMode", "FoldersFirst", "ConfirmTrash", "TerminalApp", "EditorApp", "Language", "ADBExecutablePath",
+            "ViewMode", "LeftViewMode", "RightViewMode",
+            "FoldersFirst", "ConfirmTrash", "TerminalApp", "EditorApp", "Language", "ADBExecutablePath",
         ],
         "appearance": [
             "Appearance", "ColorByType",

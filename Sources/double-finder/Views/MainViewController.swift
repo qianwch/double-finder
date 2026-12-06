@@ -115,13 +115,11 @@ class MainViewController: NSViewController {
         splitView.translatesAutoresizingMaskIntoConstraints = false
 
         // Panel VCs
-        leftPanelVC = PanelViewController(panelState: appState.leftPanel)
+        leftPanelVC = PanelViewController(panelState: appState.leftPanel, side: .left)
         leftPanelVC.panelDelegate = self
         leftPanelVC.isActive = true
 
-        rightPanelVC = PanelViewController(panelState: appState.rightPanel)
-        leftPanelVC.side = .left
-        rightPanelVC.side = .right
+        rightPanelVC = PanelViewController(panelState: appState.rightPanel, side: .right)
         rightPanelVC.panelDelegate = self
         rightPanelVC.isActive = false
 
@@ -277,9 +275,9 @@ class MainViewController: NSViewController {
     // MARK: - View mode
 
     func setViewMode(_ mode: FileViewMode) {
-        AppSettings.viewMode = mode
-        leftPanelVC.fileTableView?.viewMode = mode
-        rightPanelVC.fileTableView?.viewMode = mode
+        let panel = activePanelVC
+        AppSettings.setViewMode(mode, for: panel.side)
+        panel.fileTableView.viewMode = mode
     }
 
     @objc func resortPanels_menu() {
@@ -2560,38 +2558,21 @@ class MainViewController: NSViewController {
 
     // MARK: - Compare by Content (TC file comparison)
 
-    private static let compareSizeLimit: Int64 = 32 << 20
-
     @objc func actionCompareContent_menu() { actionCompareContent() }
 
     func actionCompareContent() {
-        guard let window = view.window else { return }
+        guard let window = sheetHost() else { return }
         let active = activePanelVC
         let other = inactivePanelVC
-        guard !active.panelState.isRemote,
-              PanelState.archiveRoot(in: active.panelState.currentPath) == nil else {
-            NSSound.beep(); return
+        let left = leftPanelVC.selectedOrCurrent, right = rightPanelVC.selectedOrCurrent
+        let pair = FileComparison.pair(left: left, right: right, active: active.side) {
+            // Only look for a counterpart when the opposite panel has no chosen file.
+            guard other.panelState.selectedItems.isEmpty,
+                  let file = (active.side == .left ? left : right).first(where: { !$0.isDirectory }) else { return nil }
+            let path = (other.panelState.currentPath as NSString).appendingPathComponent((file.path as NSString).lastPathComponent)
+            return other.panelState.items.first { !$0.isDirectory && $0.path == path && $0.path != file.path }
         }
-        let otherIsLocal = !other.panelState.isRemote
-            && PanelState.archiveRoot(in: other.panelState.currentPath) == nil
-
-        // TC pairing: two selected in the active panel; otherwise the cursor
-        // file against the other panel's same-named file, falling back to the
-        // other panel's cursor file.
-        var pair: (String, String)?
-        let selected = active.selectedOrCurrent.filter { !$0.isDirectory }
-        if selected.count >= 2 {
-            pair = (selected[0].path, selected[1].path)
-        } else if let first = selected.first {
-            let sameName = other.panelState.currentPath + "/" + first.name
-            if otherIsLocal, FileManager.default.fileExists(atPath: sameName), sameName != first.path {
-                pair = (first.path, sameName)
-            } else if otherIsLocal, let o = other.selectedOrCurrent.first, !o.isDirectory,
-                      o.path != first.path {
-                pair = (first.path, o.path)
-            }
-        }
-        guard let (leftPath, rightPath) = pair else {
+        guard let (first, second) = pair else {
             let alert = NSAlert()
             alert.messageText = tr("Compare by Content")
             alert.informativeText = tr("Select two files (both in the active panel, or one in each panel).")
@@ -2600,70 +2581,42 @@ class MainViewController: NSViewController {
             return
         }
 
-        let fm = FileManager.default
-        func size(_ p: String) -> Int64 { (try? fm.attributesOfItem(atPath: p)[.size] as? Int64) ?? 0 }
-        guard size(leftPath) <= Self.compareSizeLimit, size(rightPath) <= Self.compareSizeLimit else {
-            let alert = NSAlert()
-            alert.messageText = tr("Compare by Content")
-            alert.informativeText = tr("The files are too large to compare (limit %@).",
-                                       ByteCountFormatter.string(fromByteCount: Self.compareSizeLimit,
-                                                                 countStyle: .file))
-            alert.addButton(withTitle: tr("OK"))
-            alert.beginSheetModal(for: window)
-            return
+        func input(_ selection: FileComparison.Selection) -> FileComparison.Input {
+            let panel = selection.side == .left ? appState.leftPanel : appState.rightPanel
+            let item = selection.item
+            let virtual = !isLocalPanel(panel) || (panel.searchResultsIncludeArchiveEntries && PanelState.isInsideArchive(item.path))
+            let request = FileContentRequest(reference: FileReference(endpointID: panel.fileEndpointID, path: item.path),
+                                             size: item.size, modified: item.modified)
+            let label = panel.remote?.label ?? panel.remoteArchive.map { RemoteSession.sftp($0.connection).label }
+            return .init(request: request, fs: virtual ? panel.fs : nil, sourceLabel: label)
         }
 
-        Task {
-            enum Outcome {
-                case text(CompareFilesWindow.Side, CompareFilesWindow.Side, [DiffEngine.Row])
-                case binary(identical: Bool)
-                case failed(Error)
-            }
-            let outcome: Outcome = await Task.detached(priority: .userInitiated) {
-                do {
-                    let leftData = try Data(contentsOf: URL(fileURLWithPath: leftPath))
-                    let rightData = try Data(contentsOf: URL(fileURLWithPath: rightPath))
-                    func isBinary(_ d: Data) -> Bool { d.prefix(8192).contains(0) }
-                    if isBinary(leftData) || isBinary(rightData) {
-                        return .binary(identical: leftData == rightData)
-                    }
-                    func lines(_ data: Data) -> [String] {
-                        let encoding = EncodingDetector.detect(sample: data.prefix(64 << 10))
-                        let text = String(data: data, encoding: encoding)
-                            ?? String(decoding: data, as: UTF8.self)
-                        var lines = text.components(separatedBy: "\n")
-                            .map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-                        if lines.last == "" { lines.removeLast() }   // trailing newline
-                        return lines
-                    }
-                    let leftLines = lines(leftData)
-                    let rightLines = lines(rightData)
-                    let rows = DiffEngine.diff(left: leftLines, right: rightLines)
-                    return .text(.init(path: leftPath, lines: leftLines),
-                                 .init(path: rightPath, lines: rightLines), rows)
-                } catch {
-                    return .failed(error)
-                }
-            }.value
-
-            switch outcome {
-            case .failed(let error):
-                self.presentLocalizedError(error, in: window)
-            case .binary(let identical):
-                let alert = NSAlert()
-                alert.messageText = tr("Compare by Content")
-                alert.informativeText = identical
-                    ? tr("The files are identical.")
-                    : tr("The files are binary and their content differs.")
-                alert.addButton(withTitle: tr("OK"))
-                alert.beginSheetModal(for: window, completionHandler: nil)
-            case .text(let leftSide, let rightSide, let rows):
-                let compare = CompareFilesWindow(left: leftSide, right: rightSide, rows: rows)
+        let a = input(first), b = input(second)
+        let op = FileOperation(type: .copy, sources: [first.item.path])
+        op.customTitle = "Comparing…"
+        op.indeterminate = true
+        op.suppressFailureReport = true
+        var result: FileComparison.Result?
+        op.perItemOperation = { _ in result = try await FileComparison.compare(left: a, right: b) }
+        runOperation(op, on: window) { [weak self] in
+            guard let self, !op.isCancelled else { return }
+            if let error = op.error { self.presentLocalizedError(error, in: window); return }
+            guard let result else { return }
+            switch result {
+            case let .text(left, right, rows):
+                let compare = CompareFilesWindow(left: .init(path: a.displayPath, text: left),
+                                                 right: .init(path: b.displayPath, text: right), rows: rows)
                 self.compareWindows.append(compare)
-                compare.onClose = { [weak self, weak compare] in
-                    self?.compareWindows.removeAll { $0 === compare }
-                }
+                compare.onClose = { [weak self, weak compare] in self?.compareWindows.removeAll { $0 === compare } }
                 compare.show()
+            case let .bytes(identical, limitedText):
+                let alert = NSAlert()
+                alert.messageText = identical ? tr("The files are identical.") : tr("The files differ.")
+                let paths = [a.displayPath, b.displayPath]
+                let note = limitedText ? [tr("Detailed text comparison is unavailable. Compared byte for byte.")] : []
+                alert.informativeText = (note + paths).joined(separator: "\n")
+                alert.addButton(withTitle: tr("OK"))
+                alert.beginSheetModal(for: window)
             }
         }
     }
@@ -3520,11 +3473,11 @@ class MainViewController: NSViewController {
         commandLineBar?.refreshColors()
         applyCommandLineVisibility()
         applyFunctionKeyBarVisibility()
-        setViewMode(AppSettings.viewMode)
-        leftPanelVC.fileTableView?.reloadLayout()
-        rightPanelVC.fileTableView?.reloadLayout()
-        leftPanelVC.syncZoomSlider()
-        rightPanelVC.syncZoomSlider()
+        for panel in [leftPanelVC!, rightPanelVC!] {
+            panel.fileTableView.viewMode = AppSettings.viewMode(for: panel.side)
+            panel.fileTableView.reloadLayout()
+            panel.syncZoomSlider()
+        }
         resortPanels_menu()
         applyDriveConfig_menu()
         actionRefreshDisplay_menu()
@@ -4142,6 +4095,9 @@ extension MainViewController: PanelViewControllerDelegate {
             }
             add(tr("Quick Look"), #selector(actionQuickLook_menu))
             add(tr("Edit"), #selector(actionOpenInEditor_menu))
+            if targets.contains(where: { !$0.isDirectory }) {
+                add(tr("Compare by Content"), #selector(actionCompareContent_menu))
+            }
             // Get Info (Finder's own info window, ⌘I) — local files only.
             if isLocalPanel(vc.panelState), targets.contains(where: { $0.name != ".." && FileManager.default.fileExists(atPath: $0.path) }) {
                 add(tr("Get Info"), #selector(actionGetInfo), key: "i", mask: [.command])

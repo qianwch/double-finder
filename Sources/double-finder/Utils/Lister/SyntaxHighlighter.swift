@@ -20,6 +20,10 @@ enum SyntaxHighlighter {
     /// cost (178–424ms on 4MB files, measured before this change).
     private struct CompiledSpec {
         let keywords: Set<String>
+        let markupTags: Bool
+        let quotedKeys: Bool
+        let cssProperties: Bool
+        let caseInsensitiveKeywords: Bool
         let lineCommentPrefixes: [[UInt16]]
         let blockOpen: [UInt16]?
         let blockClose: [UInt16]?
@@ -29,6 +33,10 @@ enum SyntaxHighlighter {
 
         init(_ spec: LanguageSpec) {
             keywords = spec.keywords
+            markupTags = spec.name == "xml"
+            quotedKeys = spec.name == "json"
+            cssProperties = spec.name == "css"
+            caseInsensitiveKeywords = spec.name == "sql"
             lineCommentPrefixes = spec.lineCommentPrefixes.map { Array($0.utf16) }
             blockOpen = spec.blockComment.map { Array($0.open.utf16) }
             blockClose = spec.blockComment.map { Array($0.close.utf16) }
@@ -37,6 +45,40 @@ enum SyntaxHighlighter {
             }
             lineRules = spec.lineRules.map { (prefix: Array($0.prefix.utf16), kind: $0.kind) }
             keySeparator = spec.keyValueSeparator.flatMap { String($0).utf16.first }
+        }
+    }
+
+    /// Source-line state for random access in an aligned or filtered comparison.
+    /// Build on the worker that reads the file. Only lines that can change the
+    /// multiline state need scanning here; visible lines supply their own tokens.
+    struct LineIndex {
+        private let compiled: CompiledSpec
+        private let continuing: [Bool]
+
+        init(lines: [String], spec: LanguageSpec) {
+            compiled = CompiledSpec(spec)
+            guard let block = spec.blockComment else { continuing = []; return }
+            var state = false
+            var states: [Bool] = []
+            states.reserveCapacity(lines.count)
+            var discarded: [Token] = []
+            for line in lines {
+                states.append(state)
+                if line.contains(state ? block.close : block.open) {
+                    scanLine(line, at: 0, spec: compiled, inBlockComment: &state,
+                             into: &discarded, recordTokens: false)
+                }
+            }
+            continuing = states
+        }
+
+        func tokens(for line: String, at index: Int) -> [Token] {
+            var state = !continuing.isEmpty && continuing[index]
+            var result: [Token] = []
+            // Bound attributed-string work for a single minified/generated line.
+            let visible = line.utf8.count > 64 * 1024 ? String(line.prefix(16_384)) : line
+            scanLine(visible, at: 0, spec: compiled, inBlockComment: &state, into: &result)
+            return result
         }
     }
 
@@ -66,17 +108,22 @@ enum SyntaxHighlighter {
     // MARK: per-line scan
 
     private static func scanLine(_ line: String, at base: Int, spec: CompiledSpec,
-                                 inBlockComment: inout Bool, into tokens: inout [Token]) {
+                                 inBlockComment: inout Bool, into tokens: inout [Token], recordTokens: Bool = true) {
         let chars = Array(line.utf16)
         let count = chars.count
         func emit(_ start: Int, _ end: Int, _ kind: TokenKind) {
-            guard end > start else { return }
+            guard recordTokens, end > start else { return }
             tokens.append(Token(range: NSRange(location: base + start, length: end - start), kind: kind))
         }
         func matches(_ n: [UInt16], at i: Int) -> Bool {
             guard i + n.count <= count else { return false }
             for j in 0..<n.count where chars[i + j] != n[j] { return false }
             return true
+        }
+        func followedByColon(_ end: Int) -> Bool {
+            var j = end
+            while j < count, chars[j] == 32 || chars[j] == 9 { j += 1 }
+            return j < count && chars[j] == 58
         }
         var i = 0
 
@@ -140,6 +187,18 @@ enum SyntaxHighlighter {
             if spec.lineCommentPrefixes.contains(where: { matches($0, at: i) }) {
                 emit(i, count, .comment); return
             }
+            // HTML/XML opening and closing tag names, after comment handling.
+            if spec.markupTags && chars[i] == 60 {
+                var start = i + 1
+                if start < count && chars[start] == 47 { start += 1 }
+                if start < count && isIdentStart(chars[start]) {
+                    var j = start + 1
+                    while j < count, isKeyChar(chars[j]) || chars[j] == 58 || chars[j] == 46 { j += 1 }
+                    emit(start, j, .keyword)
+                    i = j
+                    continue
+                }
+            }
             // string
             if let d = spec.stringDelimiters.first(where: { $0.unit == chars[i] }) {
                 var j = i + 1
@@ -148,7 +207,10 @@ enum SyntaxHighlighter {
                     if chars[j] == d.unit { j += 1; break }
                     j += 1
                 }
-                emit(i, min(j, count), .string); i = min(j, count); continue
+                let end = min(j, count)
+                emit(i, end, spec.quotedKeys && followedByColon(end) ? .keyword : .string)
+                i = end
+                continue
             }
             // number (word boundary: previous char must not be identifier)
             if isDigit(chars[i]), i == 0 || !isIdentChar(chars[i - 1]) {
@@ -164,9 +226,12 @@ enum SyntaxHighlighter {
             // identifier / keyword
             if isIdentStart(chars[i]) {
                 var j = i + 1
-                while j < count, isIdentChar(chars[j]) { j += 1 }
-                let word = String(utf16CodeUnits: Array(chars[i..<j]), count: j - i)
-                if spec.keywords.contains(word) { emit(i, j, .keyword) }
+                while j < count, isIdentChar(chars[j]) || (spec.cssProperties && chars[j] == 45) { j += 1 }
+                if spec.cssProperties && followedByColon(j) { emit(i, j, .keyword) }
+                else if recordTokens && !spec.keywords.isEmpty {
+                    let word = String(decoding: chars[i..<j], as: UTF16.self)
+                    if spec.keywords.contains(spec.caseInsensitiveKeywords ? word.lowercased() : word) { emit(i, j, .keyword) }
+                }
                 i = j; continue
             }
             i += 1
