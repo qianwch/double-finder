@@ -542,6 +542,7 @@
   "This archive holds a single stream — nothing to rename inside it.": "Cette archive contient un flux unique — rien à y renommer.",
   "This permanently removes them on the remote host and cannot be undone.": "Cela les supprime définitivement de l’hôte distant et est irréversible.",
   "Thumbnails": "Vignettes",
+  "Time remaining %@": "Temps restant %@",
   "Title": "Titre",
   "To customize shortcuts, use Commands ▸ Customize Shortcuts…": "Pour personnaliser les raccourcis, utilisez Commandes ▸ Personnaliser les raccourcis…",
   "Toolbar": "Barre d'outils",

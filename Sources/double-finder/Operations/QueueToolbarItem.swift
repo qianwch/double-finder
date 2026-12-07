@@ -16,10 +16,7 @@ final class QueueToolbarController: NSObject {
     private var popover: NSPopover?
     private var timer: Timer?
 
-    private var lastSampleBytes: Int64 = 0
-    private var lastSampleTime: TimeInterval = 0
-    private var smoothedSpeed: Double = 0
-    private static let byteFmt: ByteCountFormatter = { let f = ByteCountFormatter(); f.countStyle = .file; return f }()
+    private var rateSampler = TransferRateSampler()
 
     init(queue: TransferQueue) {
         self.queue = queue
@@ -36,7 +33,7 @@ final class QueueToolbarController: NSObject {
 
     /// Reset the speed sampler when the running job changes (called from the queue's
     /// onChange) so a new job doesn't inherit the previous one's velocity.
-    func resetSpeedSampler() { lastSampleBytes = 0; lastSampleTime = 0; smoothedSpeed = 0 }
+    func resetSpeedSampler() { rateSampler = TransferRateSampler() }
 
     /// Stop the timer and drop the popover when the queue fully drains.
     func tearDown() {
@@ -80,29 +77,15 @@ final class QueueToolbarController: NSObject {
         } else if op.totalUnits > 0 {
             if op.totalBytes > 0 {                       // sizes known (S3) → byte bar
                 current = op.transferredBytes; total = op.totalBytes; hasBytes = true
-                fraction = min(1, Double(current) / Double(total))
+                fraction = FileOperation.byteProgressFraction(bytes: current, total: total, isComplete: op.isComplete)
             } else {                                     // count-only bar (X/Y)
                 fraction = Double(op.completedUnits) / Double(op.totalUnits)
             }
             if op.totalUnits > 1 { countText = "\(op.completedUnits)/\(op.totalUnits)" }
         } else if op.indeterminate {
-            fraction = nil                               // spin (scp upload, "Preparing…")
+            fraction = nil                               // preparing, or unknown size
         } else {
             fraction = op.progress
-        }
-
-        // Byte-speed: exponentially smoothed, resampled every ≥0.4s.
-        var speed = "—"
-        if hasBytes {
-            let now = Date().timeIntervalSinceReferenceDate
-            if lastSampleTime == 0 { lastSampleTime = now; lastSampleBytes = current }
-            let dt = now - lastSampleTime
-            if dt >= 0.4 {
-                let inst = max(0, Double(current - lastSampleBytes) / dt)
-                smoothedSpeed = smoothedSpeed == 0 ? inst : smoothedSpeed * 0.6 + inst * 0.4
-                lastSampleBytes = current; lastSampleTime = now
-            }
-            if smoothedSpeed > 0 { speed = "\(Self.byteFmt.string(fromByteCount: Int64(smoothedSpeed)))/s" }
         }
 
         let file = op.currentFile.isEmpty ? op.title : op.currentFile
@@ -111,7 +94,7 @@ final class QueueToolbarController: NSObject {
         // Detail popover text.
         var detail = file
         if hasBytes {
-            detail += "  ·  \(Self.byteFmt.string(fromByteCount: current)) / \(Self.byteFmt.string(fromByteCount: total))  ·  \(speed)"
+            detail = ProgressSheet.byteStats(bytes: current, total: total, rate: rateSampler.sample(Double(current)))
         } else if let countText {
             detail += "  ·  \(countText)"
         }
@@ -119,7 +102,7 @@ final class QueueToolbarController: NSObject {
         let pendingText = pending == 0
             ? tr("No more tasks queued")
             : (pending == 1 ? tr("1 more task queued") : tr("%d more tasks queued", pending))
-        detailVC.update(title: op.title, detail: detail, pending: pendingText)
+        detailVC.update(title: hasBytes ? "\(op.title)  ·  \(file)" : op.title, detail: detail, pending: pendingText)
     }
 
     /// SF Symbol for the op. Upload/download distinguished via the (localized)
@@ -253,9 +236,10 @@ final class QueueDetailViewController: NSViewController {
     private let pendingLabel = NSTextField(labelWithString: "")
 
     override func loadView() {
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 132))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 132))
 
         titleLabel.font = .boldSystemFont(ofSize: 13)
+        titleLabel.lineBreakMode = .byTruncatingMiddle
         detailLabel.font = .systemFont(ofSize: 11); detailLabel.textColor = .secondaryLabelColor
         detailLabel.lineBreakMode = .byTruncatingMiddle
         pendingLabel.font = .systemFont(ofSize: 11); pendingLabel.textColor = .secondaryLabelColor

@@ -542,6 +542,7 @@
   "This archive holds a single stream — nothing to rename inside it.": "Dieses Archiv enthält einen einzelnen Datenstrom – darin kann nichts umbenannt werden.",
   "This permanently removes them on the remote host and cannot be undone.": "Dies entfernt sie endgültig vom Remote-Host und kann nicht rückgängig gemacht werden.",
   "Thumbnails": "Miniaturen",
+  "Time remaining %@": "Restzeit %@",
   "Title": "Titel",
   "To customize shortcuts, use Commands ▸ Customize Shortcuts…": "Zum Anpassen der Tastenkürzel: Befehle ▸ Tastenkürzel anpassen…",
   "Toolbar": "Symbolleiste",

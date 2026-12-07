@@ -1,13 +1,41 @@
 import AppKit
 
+struct TransferRateSampler {
+    private var lastSample: (value: Double, time: TimeInterval)?
+    private var rate: Double = 0
+
+    mutating func sample(_ value: Double, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+        guard let previous = lastSample, value >= previous.value else {
+            // A destination-size based download may truncate an existing file.
+            lastSample = (value, now)
+            rate = 0
+            return 0
+        }
+        let elapsed = now - previous.time
+        guard elapsed >= 0.4 else { return rate }
+        // ACKs arrive in bursts. Measure over the whole gap instead of treating
+        // each intervening UI tick as a new zero-speed measurement.
+        guard value > previous.value else {
+            if elapsed >= 5 { rate = 0 }
+            return rate
+        }
+        let current = (value - previous.value) / elapsed
+        rate = rate == 0 ? current : rate * 0.6 + current * 0.4
+        lastSample = (value, now)
+        return rate
+    }
+}
+
 class ProgressSheet: NSWindowController {
     private let operation: FileOperation
     private var progressBar: NSProgressIndicator!
     private var operationLabel: NSTextField!
     private var fileLabel: NSTextField!
+    private let percentLabel = NSTextField(labelWithString: "")
+    private let statsLabel = NSTextField(labelWithString: "")
     private var cancelButton: NSButton!
-    private var observation: NSKeyValueObservation?
     private var timer: Timer?
+    private var rateSampler = TransferRateSampler()
 
     /// Invoked when the user clicks "Move to Background": the sheet is dismissed
     /// but the operation keeps running. The owner re-homes the op (e.g. into the
@@ -16,8 +44,9 @@ class ProgressSheet: NSWindowController {
 
     init(operation: FileOperation) {
         self.operation = operation
+        let hasStats = operation.bytesTransferred != nil || operation.transferUnits != nil || operation.transferUnitsProvider != nil
         let window = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 140),
+            contentRect: NSRect(x: 0, y: 0, width: hasStats ? 460 : 420, height: hasStats ? 164 : 140),
             styleMask: [.titled, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -25,6 +54,7 @@ class ProgressSheet: NSWindowController {
         window.title = operation.title
         super.init(window: window)
         setupUI()
+        updateUI()
         startUpdating()
     }
 
@@ -41,8 +71,17 @@ class ProgressSheet: NSWindowController {
         fileLabel = NSTextField(labelWithString: "")
         fileLabel.font = NSFont.systemFont(ofSize: 11)
         fileLabel.textColor = .secondaryLabelColor
+        fileLabel.lineBreakMode = .byTruncatingMiddle
+        fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         fileLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(fileLabel)
+
+        for label in [percentLabel, statsLabel] {
+            label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            label.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(label)
+        }
+        statsLabel.textColor = .secondaryLabelColor
 
         progressBar = NSProgressIndicator()
         progressBar.style = .bar
@@ -71,13 +110,18 @@ class ProgressSheet: NSWindowController {
 
             fileLabel.topAnchor.constraint(equalTo: operationLabel.bottomAnchor, constant: 8),
             fileLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
-            fileLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            fileLabel.trailingAnchor.constraint(lessThanOrEqualTo: percentLabel.leadingAnchor, constant: -8),
+            percentLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            percentLabel.firstBaselineAnchor.constraint(equalTo: fileLabel.firstBaselineAnchor),
 
             progressBar.topAnchor.constraint(equalTo: fileLabel.bottomAnchor, constant: 12),
             progressBar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
             progressBar.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
 
-            cancelButton.topAnchor.constraint(equalTo: progressBar.bottomAnchor, constant: 12),
+            statsLabel.topAnchor.constraint(equalTo: progressBar.bottomAnchor, constant: 6),
+            statsLabel.leadingAnchor.constraint(equalTo: progressBar.leadingAnchor),
+            statsLabel.trailingAnchor.constraint(equalTo: progressBar.trailingAnchor),
+            cancelButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
             cancelButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
 
             backgroundButton.centerYAnchor.constraint(equalTo: cancelButton.centerYAnchor),
@@ -95,27 +139,9 @@ class ProgressSheet: NSWindowController {
         }
     }
 
-    private var lastSampleValue: Double = 0
-    private var lastSampleTime: TimeInterval = 0
-    private var smoothedRate: Double = 0
     private static let byteFmt: ByteCountFormatter = {
         let f = ByteCountFormatter(); f.countStyle = .file; return f
     }()
-
-    /// Exponentially-smoothed rate of `current` per second, resampled every ≥0.4s.
-    /// Backs both the byte/sec and the files/sec speed readouts.
-    private func sampleRate(_ current: Double) -> Double {
-        let now = Date().timeIntervalSinceReferenceDate
-        if lastSampleTime == 0 { lastSampleTime = now; lastSampleValue = current }
-        let dt = now - lastSampleTime
-        if dt >= 0.4 {
-            let inst = max(0, (current - lastSampleValue) / dt)
-            smoothedRate = smoothedRate == 0 ? inst : smoothedRate * 0.6 + inst * 0.4
-            lastSampleValue = current
-            lastSampleTime = now
-        }
-        return smoothedRate
-    }
 
     /// Speed readout for a transfer. When `totalBytes > 0` (sizes known) it's
     /// byte/sec from `bytesRate`; otherwise it falls back to `filesRate` (files/s)
@@ -127,37 +153,43 @@ class ProgressSheet: NSWindowController {
         return filesRate > 0 ? "\(Int(filesRate.rounded())) \(tr("files/s"))" : "—"
     }
 
+    static func byteStats(bytes: Int64, total: Int64, rate: Double) -> String {
+        let amount = "\(byteFmt.string(fromByteCount: bytes)) / \(byteFmt.string(fromByteCount: total))"
+        let speed = speedText(totalBytes: total, bytesRate: rate, filesRate: 0)
+        var duration = "—"
+        if bytes < total, rate > 0,
+           let seconds = Int64(exactly: ceil(Double(total - bytes) / rate)) {
+            duration = seconds >= 3600
+                ? String(format: "%lld:%02lld:%02lld", seconds / 3600, seconds / 60 % 60, seconds % 60)
+                : String(format: "%02lld:%02lld", seconds / 60, seconds % 60)
+        }
+        return "\(amount)  ·  \(speed)  ·  \(tr("Time remaining %@", duration))"
+    }
+
     @MainActor
     private func updateUI() {
-        if let provider = operation.bytesTransferred, operation.totalBytes > 0 {
-            let bytes = provider()
-            let speed = Self.speedText(totalBytes: operation.totalBytes,
-                                       bytesRate: sampleRate(Double(bytes)), filesRate: 0)
-            progressBar.isIndeterminate = false
-            progressBar.doubleValue = FileOperation.byteProgressFraction(bytes: bytes, total: operation.totalBytes,
-                                                                           isComplete: operation.isComplete)
-            fileLabel.stringValue = "\(operation.currentFile)  ·  \(Self.byteFmt.string(fromByteCount: bytes)) / \(Self.byteFmt.string(fromByteCount: operation.totalBytes))  ·  \(speed)"
-        } else if operation.totalUnits > 0 {
-            progressBar.isIndeterminate = false
-            // Sizes known (sync, S3) → byte-granular bar + byte/sec (smooth even for a
-            // single large file); otherwise unit-count bar + files/sec. Sample the rate
-            // exactly ONCE per tick (sampleRate is stateful).
-            let hasBytes = operation.totalBytes > 0
-            if hasBytes {
-                progressBar.minValue = 0; progressBar.maxValue = Double(operation.totalBytes)
-                progressBar.doubleValue = Double(operation.transferredBytes)
-            } else {
-                progressBar.minValue = 0; progressBar.maxValue = Double(operation.totalUnits)
-                progressBar.doubleValue = Double(operation.completedUnits)
-            }
-            let rate = sampleRate(Double(hasBytes ? operation.transferredBytes : Int64(operation.completedUnits)))
-            let speed = Self.speedText(totalBytes: operation.totalBytes,
-                                       bytesRate: hasBytes ? rate : 0,
-                                       filesRate: hasBytes ? 0 : rate)
-            fileLabel.stringValue = "\(operation.currentFile)  ·  \(operation.completedUnits)/\(operation.totalUnits)  ·  \(speed)"
+        fileLabel.stringValue = operation.currentFile
+        var fraction: Double? = operation.indeterminate ? nil : operation.progress
+        var stats = ""
+        let units = operation.totalUnits
+        if operation.totalBytes > 0 && (operation.bytesTransferred != nil || units > 0) {
+            let bytes = operation.bytesTransferred?() ?? operation.transferredBytes
+            fraction = FileOperation.byteProgressFraction(bytes: bytes, total: operation.totalBytes, isComplete: operation.isComplete)
+            stats = Self.byteStats(bytes: bytes, total: operation.totalBytes, rate: rateSampler.sample(Double(bytes)))
+            if units > 1 { fileLabel.stringValue += "  ·  \(operation.completedUnits)/\(units)" }
+        } else if units > 0 {
+            fraction = Double(operation.completedUnits) / Double(units)
+            let rate = rateSampler.sample(Double(operation.completedUnits))
+            stats = "\(operation.completedUnits)/\(units)  ·  \(Self.speedText(totalBytes: 0, bytesRate: 0, filesRate: rate))"
+        }
+        statsLabel.stringValue = stats
+        if let fraction {
+            if progressBar.isIndeterminate { progressBar.stopAnimation(nil); progressBar.isIndeterminate = false }
+            progressBar.doubleValue = fraction
+            percentLabel.stringValue = "\(Int((fraction * 100).rounded()))%"
         } else {
-            progressBar.doubleValue = operation.progress
-            fileLabel.stringValue = operation.currentFile
+            if !progressBar.isIndeterminate { progressBar.isIndeterminate = true; progressBar.startAnimation(nil) }
+            percentLabel.stringValue = ""
         }
         if operation.isComplete {
             timer?.invalidate()

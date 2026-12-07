@@ -76,13 +76,63 @@ final class TransferProviderTests: XCTestCase {
         XCTAssertNotNil(op.bytesTransferred)
     }
 
-    func testSFTPUploadIndeterminate() {
+    func testSFTPUploadUsesSourceSizesAndAcknowledgedBytes() {
         let conn = SFTPConnection(host: "h", user: "u")
         let p = SFTPTransferProvider(connection: conn, direction: .upload)
         XCTAssertEqual(p.verb, "Upload")
-        let op = p.makeOperation(items: [file("a")], destPath: "/dst")
+        let op = p.makeOperation(items: [file("a"), file("b")], destPath: "/dst")
         XCTAssertNotNil(op.perItemOperation)
-        XCTAssertTrue(op.indeterminate)               // upload: no per-byte progress
+        XCTAssertFalse(op.indeterminate)
+        XCTAssertEqual(op.totalBytes, 200)
+        op.reportBytes(45)
+        XCTAssertEqual(op.bytesTransferred?(), 45)
+    }
+
+    func testSFTPUploadSizesDirectoryContentsAndDereferencedLinks() async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: tmpDir + "/folder", withIntermediateDirectories: false)
+        try fm.moveItem(atPath: tmpDir + "/a", toPath: tmpDir + "/folder/.hidden")
+        try fm.createSymbolicLink(atPath: tmpDir + "/folder/link", withDestinationPath: "../b")
+        let provider = SFTPTransferProvider(connection: SFTPConnection(host: "h", user: "u"), direction: .upload)
+        let op = provider.makeOperation(items: [file("folder", dir: true), file("b")], destPath: "/dst")
+        XCTAssertTrue(op.indeterminate)
+        await op.prepareByteProgress?()
+        XCTAssertEqual(op.totalBytes, 300)
+        XCTAssertFalse(op.indeterminate)
+    }
+
+    func testSCPCountsAcknowledgedWritesAcrossFilesWithoutRemoteCredentials() async throws {
+        let root = URL(fileURLWithPath: tmpDir)
+        let source = root.appendingPathComponent("source folder")
+        let destination = root.appendingPathComponent("renamed folder")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        let payload = Data(repeating: 0x42, count: 2_000_001)
+        try payload.write(to: source.appendingPathComponent("first"))
+        try Data([1, 2, 3]).write(to: source.appendingPathComponent(".second"))
+        let op = FileOperation(type: .copy, sources: [])
+        let partial = expectation(description: "progress before this batch completes")
+        // -D runs the stock SFTP server over pipes. scp still uses the real
+        // SFTP write and acknowledgement protocol, including recursive uploads.
+        try await SSHProcessBox.run { box in
+            try SFTPFS.scp(["-D", "/usr/libexec/sftp-server", "-r", "-p", source.path,
+                            "test@local:" + destination.path], onProcess: nil, cancellation: box) { delta in
+                if op.transferredBytes == 0 && delta < 2_000_001 { partial.fulfill() }
+                op.reportBytes(delta)
+            }
+        }
+        await fulfillment(of: [partial], timeout: 1)
+        XCTAssertEqual(op.transferredBytes, 2_000_004)
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("first")), payload)
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent(".second")), Data([1, 2, 3]))
+    }
+
+    func testSFTPUploadIgnoresFailedWritesAndUnrelatedDiagnostics() {
+        var parser = SFTPUploadProgress()
+        XCTAssertNil(parser.acknowledgedBytes(in: "scp: debug3: SSH2_FXP_STATUS 4"))
+        XCTAssertNil(parser.acknowledgedBytes(in: "scp: debug3: In write loop, ack for 9 300 bytes at 1000"))
+        XCTAssertNil(parser.acknowledgedBytes(in: "scp: debug3: SSH2_FXP_STATUS 0"))
+        XCTAssertNil(parser.acknowledgedBytes(in: "scp: debug2: filename debug3: In write loop, ack for 8 500 bytes at 0"))
+        XCTAssertEqual(parser.acknowledgedBytes(in: "scp: debug3: In write loop, ack for 8 500 bytes at 0"), 500)
     }
 
     func testS3DownloadCountModeConcurrent() {

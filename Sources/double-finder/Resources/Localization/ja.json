@@ -542,6 +542,7 @@
   "This archive holds a single stream — nothing to rename inside it.": "このアーカイブは単一ストリームのため、内部の名前は変更できません。",
   "This permanently removes them on the remote host and cannot be undone.": "リモートホストから完全に削除され、元に戻すことはできません。",
   "Thumbnails": "サムネイル",
+  "Time remaining %@": "残り時間 %@",
   "Title": "タイトル",
   "To customize shortcuts, use Commands ▸ Customize Shortcuts…": "ショートカットの変更は コマンド ▸ ショートカットをカスタマイズ… から",
   "Toolbar": "ツールバー",

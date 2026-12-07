@@ -202,11 +202,8 @@ struct LocalMoveProvider: TransferProvider {
 ///
 /// - **download**: byte-mode (totalBytes = Σitem.size; bytesTransferred polls
 ///   sizeOnDisk of already-written files); `SFTPFS.copy(from:to:onProcess:)`.
-/// - **upload**: indeterminate (no per-byte progress available);
-///   `SFTPFS.upload(localPath:to:onProcess:)`.
-///
-/// In both cases `perItemOperation` captures the scp `Process` into
-/// `op.processBox` so the progress sheet's Cancel button works.
+/// - **upload**: local source sizes and the bytes acknowledged by SFTP writes.
+///   Cancelling the task terminates the running scp through SSHProcessBox.
 struct SFTPTransferProvider: TransferProvider {
     enum Direction { case download, upload }
 
@@ -251,13 +248,28 @@ struct SFTPTransferProvider: TransferProvider {
             }
 
         case .upload:
-            op.indeterminate = true
+            op.bytesTransferred = { [weak op] in op?.transferredBytes ?? 0 }
+            if items.contains(where: { $0.isDirectory || $0.isSymlink }) {
+                op.currentFile = tr("Preparing…")
+                op.indeterminate = true
+                op.prepareByteProgress = { [weak op] in
+                    guard let op else { return }
+                    let paths = op.sourcePaths
+                    op.totalBytes = await Task.detached(priority: .utility) {
+                        SFTPUploadProgress.totalSize(of: paths, shouldCancel: { op.cancelRequested })
+                    }.value
+                    op.indeterminate = op.totalBytes == 0
+                }
+            } else {
+                op.totalBytes = items.reduce(0) { $0 + $1.size }
+                op.indeterminate = op.totalBytes == 0
+            }
             op.perItemOperation = { [weak op] path in
                 guard let op = op, byPath[path] != nil else { return }
                 let fs = SFTPFS(connection: conn)
                 // Rename-on-upload: scp straight to the explicit remote target.
                 let to = newName.map { (destPath as NSString).appendingPathComponent($0) } ?? destPath
-                try await fs.upload(localPath: path, to: to) { op.processBox.process = $0 }
+                try await fs.upload(localPath: path, to: to) { op.reportBytes($0) }
             }
         }
 

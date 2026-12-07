@@ -542,6 +542,7 @@
   "This archive holds a single stream — nothing to rename inside it.": "此压缩包只含单个数据流，无法在其中重命名。",
   "This permanently removes them on the remote host and cannot be undone.": "此操作将从远程主机永久删除它们，且无法撤销。",
   "Thumbnails": "缩略图",
+  "Time remaining %@": "预计剩余 %@",
   "Title": "标题",
   "To customize shortcuts, use Commands ▸ Customize Shortcuts…": "要自定义快捷键，请使用 命令 ▸ 自定义快捷键…",
   "Toolbar": "工具栏",

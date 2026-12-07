@@ -360,26 +360,31 @@ class SFTPFS: VirtualFS {
     }
 
     /// Upload a local file/dir to a remote destination directory.
-    func upload(localPath: String, to remoteDir: String) async throws {
-        try await upload(localPath: localPath, to: remoteDir, onProcess: nil)
-    }
-
-    func upload(localPath: String, to remoteDir: String, onProcess: ((Process) -> Void)?) async throws {
+    func upload(localPath: String, to remoteDir: String,
+                progress: (@Sendable (Int64) -> Void)? = nil) async throws {
         let key = expandedKey, conn = connection
-        try await Task.detached(priority: .userInitiated) {
+        try await SSHProcessBox.run { box in
             try Self.scp(["-r", "-p", "-i", key, "-P", "\(conn.port)",
                           "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes",
-                          localPath, "\(conn.user)@\(conn.host):\(remoteDir)"], onProcess: onProcess)
-        }.value
+                          localPath, "\(conn.user)@\(conn.host):\(remoteDir)"],
+                         onProcess: nil, cancellation: box, uploadProgress: progress)
+        }
     }
 
-    private static func scp(_ args: [String], onProcess: ((Process) -> Void)?, cancellation: SSHProcessBox? = nil) throws {
+    static func scp(_ args: [String], onProcess: ((Process) -> Void)?, cancellation: SSHProcessBox? = nil,
+                    uploadProgress: (@Sendable (Int64) -> Void)? = nil) throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/scp")
-        proc.arguments = args
-        proc.standardOutput = Pipe(); proc.standardError = Pipe()
+        let diagnostics = uploadProgress.map { _ in Pipe() }
+        proc.arguments = (diagnostics == nil ? [] : ["-vvv"]) + args
+        proc.standardOutput = FileHandle.nullDevice
+        if let diagnostics { proc.standardError = diagnostics } else { proc.standardError = FileHandle.nullDevice }
         onProcess?(proc)
         if let cancellation { try cancellation.launch(proc) } else { try proc.run() }
+        if let diagnostics, let uploadProgress {
+            var parser = SFTPUploadProgress()
+            parser.read(from: diagnostics.fileHandleForReading, process: proc, report: uploadProgress)
+        }
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
             throw NSError(domain: "SFTPFS", code: Int(proc.terminationStatus),

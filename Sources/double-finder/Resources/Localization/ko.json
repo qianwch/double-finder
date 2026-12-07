@@ -542,6 +542,7 @@
   "This archive holds a single stream — nothing to rename inside it.": "이 압축 파일은 단일 스트림이라 내부에서 이름을 바꿀 수 없습니다.",
   "This permanently removes them on the remote host and cannot be undone.": "원격 호스트에서 영구적으로 제거되며 실행 취소할 수 없습니다.",
   "Thumbnails": "썸네일",
+  "Time remaining %@": "남은 시간 %@",
   "Title": "제목",
   "To customize shortcuts, use Commands ▸ Customize Shortcuts…": "단축키를 사용자화하려면 명령 ▸ 단축키 사용자화… 를 사용하세요",
   "Toolbar": "도구 모음",
