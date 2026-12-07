@@ -2055,7 +2055,8 @@ class MainViewController: NSViewController {
                 archivePath: archivePath, sources: sources, opts: opts, baseDir: baseDir, total: total)
             runOperation(op, on: window) { [weak self] in
                 guard let self = self else { return }
-                self.inactivePanelVC.panelState.refresh()
+                // Either pane may have listed the archive while it was still growing.
+                self.refreshBothPanels()
                 if let failure = op.failures.first {
                     self.presentLocalizedError(failure.error, in: window)
                 }
