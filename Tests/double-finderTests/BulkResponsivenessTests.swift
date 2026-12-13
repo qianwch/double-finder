@@ -49,6 +49,21 @@ final class BulkResponsivenessTests: XCTestCase {
         XCTAssertEqual(sorted.last?.name, "file-00000")
     }
 
+    func testFolderPriorityChangeDuringBackgroundSortWinsOnlyForThatPanel() async {
+        let left = PanelState(path: "/")
+        let right = PanelState(path: "/")
+        left.foldersFirst = true
+        right.foldersFirst = true
+        let items = [item("/z-folder", directory: true)]
+            + (0..<10000).map { item(String(format: "/a-file-%05d", $0)) }
+        let change = Task { @MainActor in left.foldersFirst = false }
+        let sorted = await left.sortItemsForDisplay(items)
+        await change.value
+        XCTAssertEqual(sorted.first?.name, "a-file-00000")
+        XCTAssertEqual(sorted.last?.name, "z-folder")
+        XCTAssertEqual(right.sortItems(items).first?.name, "z-folder")
+    }
+
     func testPanelMemoryKeyUsesLoadedSnapshotWithoutReprobingDisk() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let target = root.appendingPathComponent("target")

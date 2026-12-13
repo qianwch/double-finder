@@ -97,6 +97,7 @@ enum HelpContent {
             Shortcut(nameKey: "Extract", keys: "⌥F6"),
         ]),
         ShortcutGroup(titleKey: "View", shortcuts: [
+            Shortcut(nameKey: "Folders First", keys: "⌘⇧L"),
             Shortcut(nameKey: "Full View", keys: "⌘1"),
             Shortcut(nameKey: "Brief View", keys: "⌘2"),
             Shortcut(nameKey: "Thumbnails", keys: "⌘3"),

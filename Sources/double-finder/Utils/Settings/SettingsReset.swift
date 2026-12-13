@@ -17,7 +17,8 @@ enum SettingsReset {
     static let keysByCategory: [String: [String]] = [
         "general": [
             "ViewMode", "LeftViewMode", "RightViewMode",
-            "FoldersFirst", "ConfirmTrash", "TerminalApp", "EditorApp", "Language", "ADBExecutablePath",
+            "FoldersFirst", "LeftFoldersFirst", "RightFoldersFirst",
+            "ConfirmTrash", "TerminalApp", "EditorApp", "Language", "ADBExecutablePath",
         ],
         "appearance": [
             "Appearance", "ColorByType",

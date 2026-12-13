@@ -36,6 +36,7 @@ class PanelViewController: NSViewController {
         self.panelState = panelState
         self.side = side
         super.init(nibName: nil, bundle: nil)
+        panelState.foldersFirst = AppSettings.foldersFirst(for: side)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -348,6 +349,13 @@ class PanelViewController: NSViewController {
         zoomSlider?.doubleValue = Double(AppSettings.iconSize(for: side))
     }
 
+    /// Every tab in this physical panel uses the same folder-priority setting.
+    func applyFoldersFirstSetting() {
+        ensureTabsInitialized()
+        let enabled = AppSettings.foldersFirst(for: side)
+        for state in tabs { state.foldersFirst = enabled }
+    }
+
     // MARK: - Folder tabs
     private func ensureTabsInitialized() {
         if tabs.isEmpty { tabs = [panelState]; activeTab = 0 }
@@ -606,6 +614,7 @@ class PanelViewController: NSViewController {
         lastDisplayedPath = nil
         lastFedItemsVersion = -1
         lastPathBarPath = nil
+        panelState.foldersFirst = AppSettings.foldersFirst(for: side)
         updateDisplay()
         panelState.refreshDiskSpace()
     }

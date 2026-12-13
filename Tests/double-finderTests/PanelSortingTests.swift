@@ -5,11 +5,8 @@ import XCTest
 @MainActor
 final class PanelSortingTests: XCTestCase {
     private var root: URL!
-    private var savedFoldersFirst: Any?
 
     override func setUpWithError() throws {
-        savedFoldersFirst = UserDefaults.standard.object(forKey: "FoldersFirst")
-        AppSettings.foldersFirst = true
         root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
             .appendingPathComponent("PanelSorting-\(UUID().uuidString)")
         for directory in ["", "folder", "folder/nested"] {
@@ -25,16 +22,12 @@ final class PanelSortingTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        if let savedFoldersFirst {
-            UserDefaults.standard.set(savedFoldersFirst, forKey: "FoldersFirst")
-        } else {
-            UserDefaults.standard.removeObject(forKey: "FoldersFirst")
-        }
         if let root { try FileManager.default.removeItem(at: root) }
     }
 
-    private func expandedPanel() async throws -> PanelState {
+    private func expandedPanel(foldersFirst: Bool = true) async throws -> PanelState {
         let panel = PanelState(path: root.path)
+        panel.foldersFirst = foldersFirst
         panel.loadDirectory()
         for _ in 0..<400 where panel.isLoading { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertFalse(panel.isLoading)
@@ -110,13 +103,27 @@ final class PanelSortingTests: XCTestCase {
     func testResortAppliesFoldersFirstToExpandedChildren() async throws {
         let panel = try await expandedPanel()
         let foldersFirst = relativePaths(panel)
-        AppSettings.foldersFirst = false
-        panel.resort()
+        panel.foldersFirst = false
         XCTAssertEqual(relativePaths(panel),
                        ["a-large.txt", "folder", "folder/a-large.txt", "folder/nested",
                         "folder/nested/a-large.txt", "folder/nested/z-small.txt", "folder/z-small.txt", "z-small.txt"])
-        AppSettings.foldersFirst = true
-        panel.resort()
+        panel.foldersFirst = true
         XCTAssertEqual(relativePaths(panel), foldersFirst)
+    }
+
+    func testFolderPriorityChangesOnlyItsOwnPanelIncludingExpandedChildren() async throws {
+        let left = try await expandedPanel()
+        let right = try await expandedPanel(foldersFirst: false)
+        let grouped = relativePaths(left)
+        XCTAssertEqual(relativePaths(right),
+                       ["a-large.txt", "folder", "folder/a-large.txt", "folder/nested",
+                        "folder/nested/a-large.txt", "folder/nested/z-small.txt", "folder/z-small.txt", "z-small.txt"])
+        XCTAssertEqual(relativePaths(left), grouped)
+
+        right.foldersFirst = true
+        XCTAssertEqual(relativePaths(right), grouped)
+        left.foldersFirst = false
+        XCTAssertEqual(relativePaths(right), grouped)
+        XCTAssertEqual(relativePaths(left).first, "a-large.txt")
     }
 }

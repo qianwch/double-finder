@@ -52,11 +52,20 @@ enum AppSettings {
         defaults.set(mode.rawValue, forKey: side.prefix + "ViewMode")
     }
 
-    /// Sort folders ahead of files (TC default). When false, files and folders
-    /// are intermixed by name (Finder-style).
+    /// Legacy shared value, retained as the fallback for a side without a setting.
     static var foldersFirst: Bool {
         get { UserDefaults.standard.object(forKey: "FoldersFirst") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "FoldersFirst") }
+    }
+
+    static func foldersFirst(for side: PanelSide, in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: side.prefix + "FoldersFirst") as? Bool
+            ?? defaults.object(forKey: "FoldersFirst") as? Bool ?? true
+    }
+
+    static func setFoldersFirst(_ enabled: Bool, for side: PanelSide,
+                                in defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: side.prefix + "FoldersFirst")
     }
 
     /// Which optional columns are shown (ids from FileColumnLayout.optionalColumns).

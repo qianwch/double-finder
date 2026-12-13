@@ -11,7 +11,8 @@ final class GeneralSettingsView: SettingsPaneView {
     private var languagePopup: NSPopUpButton!
     private let leftViewPopup = NSPopUpButton()
     private let rightViewPopup = NSPopUpButton()
-    private var foldersCheckbox: NSButton!
+    private let leftFoldersCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let rightFoldersCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private var trashCheckbox: NSButton!
     private let adbPathLabel = NSTextField(wrappingLabelWithString: "")
     private var terminalNames: [String] = []
@@ -109,10 +110,13 @@ final class GeneralSettingsView: SettingsPaneView {
         }
         reloadViewModes()
 
-        // Folders first
-        let foldersBox = NSButton(checkboxWithTitle: tr("Show folders before files"), target: self, action: #selector(toggleFolders(_:)))
-        foldersBox.state = AppSettings.foldersFirst ? .on : .off
-        self.foldersCheckbox = foldersBox
+        // Folder priority is independent for the two physical panels.
+        for box in [leftFoldersCheckbox, rightFoldersCheckbox] {
+            box.title = tr("Show folders before files")
+            box.target = self
+            box.action = #selector(toggleFolders(_:))
+        }
+        reloadFolderPriority()
 
         // Confirm trash
         let trashBox = NSButton(checkboxWithTitle: tr("Confirm before moving to Trash (⌘⌫)"), target: self, action: #selector(toggleConfirmTrash(_:)))
@@ -134,8 +138,9 @@ final class GeneralSettingsView: SettingsPaneView {
         ])
         addCard(title: tr("File List"), rows: [
             SettingsRow.labeled(tr("Left view:"), leftViewPopup, labelWidth: labelWidth),
+            SettingsRow.control(leftFoldersCheckbox, labelWidth: labelWidth),
             SettingsRow.labeled(tr("Right view:"), rightViewPopup, labelWidth: labelWidth),
-            SettingsRow.control(foldersBox, labelWidth: labelWidth),
+            SettingsRow.control(rightFoldersCheckbox, labelWidth: labelWidth),
         ])
         addCard(title: tr("File Operations"), rows: [
             SettingsRow.control(trashBox, labelWidth: labelWidth),
@@ -173,7 +178,15 @@ final class GeneralSettingsView: SettingsPaneView {
         AppSettings.setViewMode(mode, for: sender === leftViewPopup ? .left : .right)
         onChange()
     }
-    @objc private func toggleFolders(_ s: NSButton) { AppSettings.foldersFirst = (s.state == .on); onChange() }
+    private func reloadFolderPriority() {
+        leftFoldersCheckbox.state = AppSettings.foldersFirst(for: .left) ? .on : .off
+        rightFoldersCheckbox.state = AppSettings.foldersFirst(for: .right) ? .on : .off
+    }
+    @objc private func toggleFolders(_ sender: NSButton) {
+        AppSettings.setFoldersFirst(sender.state == .on,
+                                    for: sender === leftFoldersCheckbox ? .left : .right)
+        onChange()
+    }
     @objc private func toggleConfirmTrash(_ s: NSButton) { AppSettings.confirmTrash = (s.state == .on) }
     @objc private func changeTerminal(_ s: NSPopUpButton) {
         handleAppPopup(s, fixed: terminalNames.map { ($0, $0) }, current: AppSettings.terminalApp) {
@@ -196,7 +209,7 @@ extension GeneralSettingsView: SettingsPaneReloadable {
             languagePopup.selectItem(at: idx)
         }
         reloadViewModes()
-        foldersCheckbox.state = AppSettings.foldersFirst ? .on : .off
+        reloadFolderPriority()
         trashCheckbox.state = AppSettings.confirmTrash ? .on : .off
         Self.fillAppPopup(terminalPopup, fixed: terminalNames.map { ($0, $0) },
                           current: AppSettings.terminalApp)

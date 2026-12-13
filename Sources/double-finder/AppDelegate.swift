@@ -6,6 +6,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private weak var favoritesMenu: NSMenu?
     private weak var terminalAppMenu: NSMenu?
     private weak var pluginsMenu: NSMenu?
+    private weak var viewMenu: NSMenu?
     private var helpKeyMonitor: Any?
     private var isWaitingForExternalFileTermination = false
 
@@ -233,11 +234,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // View — list style, sorting/visibility toggles, side panes, chrome.
         let viewMenu = NSMenu(title: tr("View"))
+        self.viewMenu = viewMenu
+        viewMenu.delegate = self
         viewMenu.addItem(item("Full View", #selector(menuViewFull), "1", [.command], .viewFull))
         viewMenu.addItem(item("Brief View", #selector(menuViewBrief), "2", [.command], .viewBrief))
         viewMenu.addItem(item("Thumbnails", #selector(menuViewThumbnails), "3", [.command], .viewThumbnails))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(toggle("Folders First", #selector(menuToggleFoldersFirst), on: AppSettings.foldersFirst))
+        let foldersFirstItem = toggle("Folders First", #selector(menuToggleFoldersFirst),
+                                      on: AppSettings.foldersFirst(for: .left),
+                                      key: "l", mods: [.command, .shift])
+        applyDefaultKeyState(foldersFirstItem, .foldersFirst)
+        viewMenu.addItem(foldersFirstItem)
         viewMenu.addItem(toggle("Color by File Type", #selector(menuToggleColor), on: AppSettings.colorByType))
         viewMenu.addItem(item("Show Hidden Files", #selector(menuToggleHidden), ".", [.command, .shift]))
         viewMenu.addItem(.separator())
@@ -342,6 +349,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Favorites menu (dynamic)
     @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === viewMenu {
+            let item = menu.items.first { $0.action == #selector(menuToggleFoldersFirst) }
+            item?.state = mainVC()?.activePanelVC.panelState.foldersFirst == true ? .on : .off
+            return
+        }
         if menu === terminalAppMenu {
             menu.removeAllItems()
             let current = AppSettings.terminalApp
@@ -540,10 +552,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sender.state = AppSettings.colorByType ? .on : .off
         mainVC()?.perform(#selector(MainViewController.actionRefreshDisplay_menu))
     }
-    @objc private func menuToggleFoldersFirst(_ sender: NSMenuItem) {
-        AppSettings.foldersFirst.toggle()
-        sender.state = AppSettings.foldersFirst ? .on : .off
-        mainVC()?.perform(#selector(MainViewController.resortPanels_menu))
+    @MainActor @objc private func menuToggleFoldersFirst(_ sender: NSMenuItem) {
+        mainVC()?.perform(#selector(MainViewController.actionToggleFoldersFirst_menu))
+        sender.state = mainVC()?.activePanelVC.panelState.foldersFirst == true ? .on : .off
     }
     @objc private func menuToggleDriveDropdown(_ sender: NSMenuItem) {
         AppSettings.showDriveDropdown.toggle()

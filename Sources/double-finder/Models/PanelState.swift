@@ -15,6 +15,10 @@ class PanelState: ObservableObject {
     @Published var selectedItems: Set<UUID> = []
     @Published var sortColumn: SortColumn = .name
     @Published var sortAscending: Bool = true
+    /// Folder priority belongs to the hosting panel, shared by its tabs.
+    var foldersFirst = AppSettings.foldersFirst {
+        didSet { if foldersFirst != oldValue { resort() } }
+    }
     @Published var isLoading: Bool = false
     @Published var filter: String = ""
     @Published var cursorIndex: Int = 0
@@ -1227,12 +1231,12 @@ class PanelState: ObservableObject {
         while true {
             let column = sortColumn
             let ascending = sortAscending
-            let foldersFirst = AppSettings.foldersFirst
+            let foldersFirst = self.foldersFirst
             let sorted = await Task.detached(priority: .userInitiated) {
                 groups.map { Self.sortedItems($0, column: column, ascending: ascending, foldersFirst: foldersFirst) }
             }.value
             // A header click while the worker was running wins over its snapshot.
-            if column == sortColumn, ascending == sortAscending, foldersFirst == AppSettings.foldersFirst {
+            if column == sortColumn, ascending == sortAscending, foldersFirst == self.foldersFirst {
                 return sorted
             }
         }
@@ -1240,7 +1244,7 @@ class PanelState: ObservableObject {
 
     func sortItems(_ items: [FileItem]) -> [FileItem] {
         Self.sortedItems(items, column: sortColumn, ascending: sortAscending,
-                         foldersFirst: AppSettings.foldersFirst)
+                         foldersFirst: foldersFirst)
     }
 
     nonisolated static func sortedItems(_ items: [FileItem], column: SortColumn,

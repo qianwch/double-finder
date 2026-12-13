@@ -297,17 +297,48 @@ final class FileListBodyView: NSView {
             }
         }
 
-        if item.name != ".." {
-            let yMid = geo.rowRect(row, width: bounds.width).minY + (geo.rowHeight - side) / 2
-            let iconImg = iconProvider.icon(for: item, side: side, wantThumbnail: false)
-            let alpha: CGFloat = item.isHidden ? 0.5 : 1.0
-            // respectFlipped: this view is flipped and the cached icon is a
-            // bitmap, which would otherwise draw upside-down.
-            iconImg.draw(in: NSRect(x: iconLeft, y: yMid, width: side, height: side),
-                         from: .zero, operation: .sourceOver, fraction: alpha,
-                         respectFlipped: true, hints: nil)
-        }
+        let yMid = geo.rowRect(row, width: bounds.width).minY + (geo.rowHeight - side) / 2
+        drawItemIcon(item, in: NSRect(x: iconLeft, y: yMid, width: side, height: side),
+                     side: side, wantThumbnail: false)
         return iconLeft + side + 4
+    }
+
+    /// Parent navigation uses a TC-style arrow; real entries keep their native icons.
+    private func drawItemIcon(_ item: FileItem, in rect: NSRect, side: CGFloat, wantThumbnail: Bool) {
+        if item.name == ".." {
+            drawParentDirectoryIcon(in: rect)
+            return
+        }
+        let icon = iconProvider.icon(for: item, side: side, wantThumbnail: wantThumbnail)
+        icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: item.isHidden ? 0.5 : 1.0,
+                  respectFlipped: true, hints: nil)
+    }
+
+    private func drawParentDirectoryIcon(in rect: NSRect) {
+        // TC uses a compact, solid elbow arrow, with ample space in thumbnail tiles.
+        // Coordinates follow this view's flipped (top-left) origin.
+        let size = min(rect.width, rect.height) * (viewMode == .thumbnails ? 0.46 : 0.82)
+        guard size > 0 else { return }
+        let origin = NSPoint(x: rect.midX - size / 2, y: rect.midY - size / 2)
+        let points: [NSPoint] = [
+            NSPoint(x: 0.44, y: 0.02), NSPoint(x: 0.02, y: 0.45),
+            NSPoint(x: 0.28, y: 0.45), NSPoint(x: 0.28, y: 0.98),
+            NSPoint(x: 0.98, y: 0.98), NSPoint(x: 0.98, y: 0.71),
+            NSPoint(x: 0.58, y: 0.71), NSPoint(x: 0.58, y: 0.45),
+            NSPoint(x: 0.85, y: 0.45),
+        ]
+        let arrow = NSBezierPath()
+        for (index, point) in points.enumerated() {
+            let p = NSPoint(x: origin.x + point.x * size, y: origin.y + point.y * size)
+            if index == 0 { arrow.move(to: p) } else { arrow.line(to: p) }
+        }
+        arrow.close()
+        NSGradient(starting: NSColor(calibratedWhite: 0.82, alpha: 1),
+                   ending: NSColor(calibratedWhite: 0.50, alpha: 1))?.draw(in: arrow, angle: 90)
+        NSColor(calibratedWhite: 0.32, alpha: 1).setStroke()
+        arrow.lineWidth = max(0.75, size * 0.025)
+        arrow.lineJoinStyle = .round
+        arrow.stroke()
     }
 
     // MARK: - Full mode drawing
@@ -433,13 +464,8 @@ final class FileListBodyView: NSView {
 
             let thumbRect = geo.thumbnailRect(row: row)
 
-            if item.name != ".." {
-                // wantThumbnail: true triggers QL thumbnail resolution asynchronously.
-                let iconImg = iconProvider.icon(for: item, side: thumbSide, wantThumbnail: !item.isDirectory)
-                let alpha: CGFloat = item.isHidden ? 0.5 : 1.0
-                iconImg.draw(in: thumbRect, from: .zero, operation: .sourceOver, fraction: alpha,
-                             respectFlipped: true, hints: nil)
-            }
+            // Only files request QL thumbnails; folders share the native folder icon.
+            drawItemIcon(item, in: thumbRect, side: thumbSide, wantThumbnail: !item.isDirectory)
 
             // Two centered lines below the image; truncate the last visible line.
             if row == renamingRow { continue } // the editor replaces both label lines

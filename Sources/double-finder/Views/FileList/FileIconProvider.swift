@@ -23,7 +23,7 @@ final class FileIconProvider {
     /// background; `onReady(path)` is called on the main thread when done.
     ///
     /// - Never blocks on disk, LaunchServices, or QL.
-    /// - Caller must handle `..` before calling here.
+    /// - Caller draws `..` independently, without requesting a file icon.
     func icon(for item: FileItem, side: CGFloat, wantThumbnail: Bool) -> NSImage {
         let key = cacheKey(item: item, side: side, thumbnail: wantThumbnail && !item.isDirectory)
         if let cached = cache[key] { return cached }
@@ -42,7 +42,7 @@ final class FileIconProvider {
     /// Enqueues icon resolution for the given items (e.g. the visible rows).
     /// Items already cached or pending are silently skipped.
     func prefetch(_ items: [FileItem], side: CGFloat, thumbnails: Bool) {
-        for item in items {
+        for item in items where item.name != ".." {
             let key = cacheKey(item: item, side: side, thumbnail: thumbnails && !item.isDirectory)
             guard cache[key] == nil, !pending.contains(key) else { continue }
             pending.insert(key)

@@ -280,9 +280,10 @@ class MainViewController: NSViewController {
         panel.fileTableView.viewMode = mode
     }
 
-    @objc func resortPanels_menu() {
-        leftPanelVC.panelState.resort()
-        rightPanelVC.panelState.resort()
+    @objc func actionToggleFoldersFirst_menu() {
+        let panel = activePanelVC
+        AppSettings.setFoldersFirst(!panel.panelState.foldersFirst, for: panel.side)
+        panel.applyFoldersFirstSetting()
     }
 
     @objc func applyDriveConfig_menu() {
@@ -326,6 +327,7 @@ class MainViewController: NSViewController {
         case .openTerminal: actionOpenTerminal()
         case .checkForUpdates: checkForUpdates_menu()
         case .finishRemoteEditing: actionFinishRemoteEditing_menu()
+        case .foldersFirst: actionToggleFoldersFirst_menu()
         }
     }
 
@@ -518,6 +520,12 @@ class MainViewController: NSViewController {
             return true
         }
 
+        if keyCode == 37, KeyCombo(event: event).modifiers == [.command, .shift],
+           KeyBindings.defaultActive(.foldersFirst) {
+            actionToggleFoldersFirst_menu()
+            return true
+        }
+
         if let pane = quickViewPane,
            flags.intersection([.command, .control, .option]) == .command {
             switch chars {
@@ -645,7 +653,7 @@ class MainViewController: NSViewController {
         // Queue (TC-style), handled by that sheet's button key equivalent.
 
         // Cmd+L: focus the command line
-        if chars == "l" && flags.contains(.command) && KeyBindings.defaultActive(.commandLine) {
+        if keyCode == 37 && KeyCombo(event: event).modifiers == .command && KeyBindings.defaultActive(.commandLine) {
             focusCommandLine()
             return true
         }
@@ -3478,8 +3486,8 @@ class MainViewController: NSViewController {
             panel.fileTableView.viewMode = AppSettings.viewMode(for: panel.side)
             panel.fileTableView.reloadLayout()
             panel.syncZoomSlider()
+            panel.applyFoldersFirstSetting()
         }
-        resortPanels_menu()
         applyDriveConfig_menu()
         actionRefreshDisplay_menu()
         // The View menu carries checkmarks for the same toggles the Settings
