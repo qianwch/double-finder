@@ -145,6 +145,13 @@ enum AppSettings {
     /// Panel zoom slider range (icon size in points, 4pt steps).
     static let zoomIconMin = 16, zoomIconMax = 48, zoomIconStep = 4
 
+    /// A tickless slider still uses the same discrete sizes as the old ticked one.
+    nonisolated static func iconSize(forZoomSliderValue value: Double) -> Int {
+        let clamped = min(Double(zoomIconMax), max(Double(zoomIconMin), value))
+        let steps = ((clamped - Double(zoomIconMin)) / Double(zoomIconStep)).rounded()
+        return zoomIconMin + Int(steps) * zoomIconStep
+    }
+
     /// Font size the zoom slider pairs with an icon size: half the icon
     /// (24 → 12, the defaults), never below 9pt.
     static func fontSize(forIconSize icon: Int) -> CGFloat { max(9, (CGFloat(icon) / 2).rounded()) }

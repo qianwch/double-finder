@@ -246,11 +246,11 @@ class PanelViewController: NSViewController {
         view.addSubview(statusBar)
 
         // View-size slider (right end of the status bar).
-        zoomSlider = NSSlider(value: Double(AppSettings.iconSize(for: side)),
+        zoomSlider = PanelZoomSlider(value: Double(AppSettings.iconSize(for: side)),
                               minValue: Double(AppSettings.zoomIconMin), maxValue: Double(AppSettings.zoomIconMax),
                               target: self, action: #selector(zoomChanged(_:)))
-        zoomSlider.numberOfTickMarks = (AppSettings.zoomIconMax - AppSettings.zoomIconMin) / AppSettings.zoomIconStep + 1
-        zoomSlider.allowsTickMarkValuesOnly = true
+        zoomSlider.numberOfTickMarks = 0
+        zoomSlider.altIncrementValue = Double(AppSettings.zoomIconStep)
         zoomSlider.controlSize = .mini
         zoomSlider.isContinuous = true
         zoomSlider.toolTip = tr("View size")
@@ -308,7 +308,7 @@ class PanelViewController: NSViewController {
             statusBar.trailingAnchor.constraint(equalTo: zoomSlider.leadingAnchor, constant: -8),
             zoomSlider.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
             zoomSlider.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
-            zoomSlider.widthAnchor.constraint(equalToConstant: 110),
+            zoomSlider.widthAnchor.constraint(equalToConstant: 88),
             statusBar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -2),
             statusBar.heightAnchor.constraint(equalToConstant: 16),
         ])
@@ -335,7 +335,8 @@ class PanelViewController: NSViewController {
     // MARK: - View-size slider
 
     @objc private func zoomChanged(_ s: NSSlider) {
-        let icon = Int(s.doubleValue.rounded())
+        let icon = AppSettings.iconSize(forZoomSliderValue: s.doubleValue)
+        s.doubleValue = Double(icon)
         guard icon != AppSettings.iconSize(for: side)
                 || AppSettings.listFontSize(for: side) != AppSettings.fontSize(forIconSize: icon) else { return }
         AppSettings.setViewZoom(icon: icon, side: side)
@@ -1273,6 +1274,21 @@ extension PanelViewController: NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         panelDelegate?.panelViewControllerDidCloseContextMenu(self)
+    }
+}
+
+/// Arrow keys use the same configured step as accessibility actions.
+final class PanelZoomSlider: NSSlider {
+    override func keyDown(with event: NSEvent) {
+        guard event.modifierFlags.intersection([.command, .control]).isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.keyCode {
+        case 123, 125: _ = accessibilityPerformDecrement()
+        case 124, 126: _ = accessibilityPerformIncrement()
+        default: super.keyDown(with: event)
+        }
     }
 }
 
