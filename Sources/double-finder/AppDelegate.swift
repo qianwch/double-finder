@@ -130,11 +130,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// An item whose action goes to the app delegate (nil target = responder
     /// chain, which for these selectors ends in AppDelegate).
     @MainActor private func item(_ title: String, _ action: Selector?, _ key: String = "",
-                      _ mods: NSEvent.ModifierFlags = [.command], _ cmd: AppCommand? = nil) -> NSMenuItem {
+                      _ mods: NSEvent.ModifierFlags = [.command], _ cmd: AppCommand? = nil,
+                      symbol: String? = nil) -> NSMenuItem {
         let it = NSMenuItem(title: tr(title), action: action, keyEquivalent: key)
         if !key.isEmpty { it.keyEquivalentModifierMask = mods }
         if let cmd = cmd { applyDefaultKeyState(it, cmd) }
+        if let symbol = symbol ?? cmd?.symbol { it.image = menuImage(symbol) }
         return it
+    }
+
+    /// Template symbols use the menu's own tint for normal, disabled and selected rows.
+    @MainActor private func menuImage(_ symbol: String) -> NSImage? {
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        image?.isTemplate = true
+        return image
     }
 
     private func fkey(_ n: Int) -> String {
@@ -144,8 +153,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor private func toggle(_ title: String, _ action: Selector, on: Bool, key: String = "",
-                        mods: NSEvent.ModifierFlags = [.command]) -> NSMenuItem {
-        let it = item(title, action, key, mods)
+                        mods: NSEvent.ModifierFlags = [.command], symbol: String) -> NSMenuItem {
+        let it = item(title, action, key, mods, symbol: symbol)
         it.state = on ? .on : .off
         return it
     }
@@ -161,52 +170,53 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // App menu — About, Settings, the shortcut editor (it is a settings pane),
         // then the standard Hide / Quit block.
         let appMenu = NSMenu(title: "Double Finder")
-        appMenu.addItem(item("About Double Finder", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
-        appMenu.addItem(item("Check for Updates…", #selector(menuCheckForUpdates)))
+        appMenu.addItem(item("About Double Finder", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), symbol: "info.circle"))
+        appMenu.addItem(item("Check for Updates…", #selector(menuCheckForUpdates),
+                             symbol: AppCommand.checkForUpdates.symbol))
         appMenu.addItem(.separator())
-        appMenu.addItem(item("Settings…", #selector(menuSettings), ","))
-        appMenu.addItem(item("Customize Shortcuts…", #selector(menuCustomizeShortcuts)))
+        appMenu.addItem(item("Settings…", #selector(menuSettings), ",", symbol: "gearshape"))
+        appMenu.addItem(item("Customize Shortcuts…", #selector(menuCustomizeShortcuts), symbol: "keyboard"))
         appMenu.addItem(.separator())
-        appMenu.addItem(item("Hide Double Finder", #selector(NSApplication.hide(_:)), "h"))
-        appMenu.addItem(item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
-        appMenu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:))))
+        appMenu.addItem(item("Hide Double Finder", #selector(NSApplication.hide(_:)), "h", symbol: "eye.slash"))
+        appMenu.addItem(item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option], symbol: "rectangle.on.rectangle.slash"))
+        appMenu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:)), symbol: "rectangle.on.rectangle"))
         appMenu.addItem(.separator())
-        appMenu.addItem(item("Quit Double Finder", #selector(NSApplication.terminate(_:)), "q"))
+        appMenu.addItem(item("Quit Double Finder", #selector(NSApplication.terminate(_:)), "q", symbol: "xmark.rectangle"))
         top("Double Finder", appMenu)
 
         // File — tabs, create, open/inspect, the F5–F8 operations, archives, tools.
         let fileMenu = NSMenu(title: tr("File"))
-        fileMenu.addItem(item("New Tab", #selector(menuNewTab), "t", [.command], .newTab))
-        fileMenu.addItem(item("Close Tab", #selector(menuCloseTab), "w", [.command], .closeTab))
+        fileMenu.addItem(item("New Tab", #selector(menuNewTab), "t", [.command], .newTab, symbol: "plus.rectangle.on.rectangle"))
+        fileMenu.addItem(item("Close Tab", #selector(menuCloseTab), "w", [.command], .closeTab, symbol: "xmark.rectangle"))
         fileMenu.addItem(.separator())
         fileMenu.addItem(item("New Folder", #selector(menuNewDirectory), "d", [.command], .newDir))
-        fileMenu.addItem(item("New File…", #selector(menuNewFile), fkey(4), [.shift]))
+        fileMenu.addItem(item("New File…", #selector(menuNewFile), fkey(4), [.shift], symbol: "doc.badge.plus"))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(item("Quick Look", #selector(menuQuickLook), fkey(3), [], .quickLook))
-        fileMenu.addItem(item("Edit", #selector(menuOpenInEditor), fkey(4), []))
-        fileMenu.addItem(item("Finish Editing Remote File…", #selector(menuFinishRemoteEditing)))
-        fileMenu.addItem(item("Get Info", #selector(menuGetInfo), "i"))
+        fileMenu.addItem(item("Quick Look", #selector(menuQuickLook), fkey(3), [], .quickLook, symbol: "eye"))
+        fileMenu.addItem(item("Edit", #selector(menuOpenInEditor), fkey(4), [], symbol: "square.and.pencil"))
+        fileMenu.addItem(item("Finish Editing Remote File…", #selector(menuFinishRemoteEditing), symbol: "checkmark.icloud"))
+        fileMenu.addItem(item("Get Info", #selector(menuGetInfo), "i", symbol: "info.circle"))
         fileMenu.addItem(.separator())
         fileMenu.addItem(item("Copy to Other Panel", #selector(menuCopy), fkey(5), [], .copy))
         fileMenu.addItem(item("Move to Other Panel", #selector(menuMove), fkey(6), [], .move))
-        fileMenu.addItem(item("Rename…", #selector(menuRename)))
-        fileMenu.addItem(item("Move to Trash", #selector(menuMoveToTrash), "\u{8}"))
-        fileMenu.addItem(item("Delete Permanently…", #selector(menuDelete), fkey(8), [], .delete))
+        fileMenu.addItem(item("Rename…", #selector(menuRename), symbol: "pencil"))
+        fileMenu.addItem(item("Move to Trash", #selector(menuMoveToTrash), "\u{8}", symbol: "trash"))
+        fileMenu.addItem(item("Delete Permanently…", #selector(menuDelete), fkey(8), [], .delete, symbol: "trash.slash"))
         fileMenu.addItem(.separator())
         fileMenu.addItem(item("Pack to Other Panel…", #selector(menuPack), fkey(5), [.option], .pack))
         fileMenu.addItem(item("Extract to Other Panel", #selector(menuExtract), fkey(6), [.option], .extract))
-        fileMenu.addItem(item("Change Permissions…", #selector(menuChangeAttributes)))
+        fileMenu.addItem(item("Change Permissions…", #selector(menuChangeAttributes), symbol: "lock"))
         fileMenu.addItem(.separator())
         let tools = NSMenu(title: tr("Tools"))
-        tools.addItem(item("Create Checksum File…", #selector(menuCreateChecksum)))
-        tools.addItem(item("Verify Checksums", #selector(menuVerifyChecksums)))
+        tools.addItem(item("Create Checksum File…", #selector(menuCreateChecksum), symbol: "number.square"))
+        tools.addItem(item("Verify Checksums", #selector(menuVerifyChecksums), symbol: "checkmark.shield"))
         tools.addItem(.separator())
-        tools.addItem(item("Split File…", #selector(menuSplitFile)))
-        tools.addItem(item("Combine Files…", #selector(menuCombineFiles)))
+        tools.addItem(item("Split File…", #selector(menuSplitFile), symbol: "arrow.triangle.branch"))
+        tools.addItem(item("Combine Files…", #selector(menuCombineFiles), symbol: "arrow.triangle.merge"))
         tools.addItem(.separator())
-        tools.addItem(item("Encode File…", #selector(menuEncodeFile)))
-        tools.addItem(item("Decode File", #selector(menuDecodeFile)))
-        let toolsItem = NSMenuItem(title: tr("Tools"), action: nil, keyEquivalent: "")
+        tools.addItem(item("Encode File…", #selector(menuEncodeFile), symbol: "doc.text"))
+        tools.addItem(item("Decode File", #selector(menuDecodeFile), symbol: "doc.richtext"))
+        let toolsItem = item("Tools", nil, symbol: "wrench.and.screwdriver")
         toolsItem.submenu = tools
         fileMenu.addItem(toolsItem)
         top(tr("File"), fileMenu)
@@ -216,70 +226,70 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Standard copy:/paste:/cut: with nil target walk the responder chain,
         // so the file list copies/pastes files (Finder-compatible) while a
         // focused text field gets text editing instead.
-        editMenu.addItem(item("Cut", #selector(NSText.cut(_:)), "x"))
-        editMenu.addItem(item("Copy", #selector(NSText.copy(_:)), "c"))
-        editMenu.addItem(item("Paste", #selector(NSText.paste(_:)), "v"))
-        editMenu.addItem(item("Copy Path", #selector(menuCopyPath), "c", [.command, .shift]))
+        editMenu.addItem(item("Cut", #selector(NSText.cut(_:)), "x", symbol: "scissors"))
+        editMenu.addItem(item("Copy", #selector(NSText.copy(_:)), "c", symbol: AppCommand.copy.symbol))
+        editMenu.addItem(item("Paste", #selector(NSText.paste(_:)), "v", symbol: "doc.on.clipboard"))
+        editMenu.addItem(item("Copy Path", #selector(menuCopyPath), "c", [.command, .shift], symbol: "link"))
         editMenu.addItem(.separator())
         // selectAll: with nil target → a focused text field selects its text,
         // the file list selects every file (MainViewController.selectAll).
-        editMenu.addItem(item("Select All", #selector(NSResponder.selectAll(_:)), "a", [.command], .selectAll))
-        editMenu.addItem(item("Deselect All", #selector(menuDeselectAll), "a", [.command, .shift]))
-        editMenu.addItem(item("Invert Selection (*)", #selector(menuInvertSelection)))
-        editMenu.addItem(item("Select by Pattern… (+)", #selector(menuSelectPattern)))
-        editMenu.addItem(item("Unselect by Pattern… (−)", #selector(menuUnselectPattern)))
+        editMenu.addItem(item("Select All", #selector(NSResponder.selectAll(_:)), "a", [.command], .selectAll, symbol: "checkmark.square"))
+        editMenu.addItem(item("Deselect All", #selector(menuDeselectAll), "a", [.command, .shift], symbol: "square"))
+        editMenu.addItem(item("Invert Selection (*)", #selector(menuInvertSelection), symbol: "square.lefthalf.filled"))
+        editMenu.addItem(item("Select by Pattern… (+)", #selector(menuSelectPattern), symbol: "plus.square"))
+        editMenu.addItem(item("Unselect by Pattern… (−)", #selector(menuUnselectPattern), symbol: "minus.square"))
         editMenu.addItem(.separator())
-        editMenu.addItem(item("Quick Filter…", #selector(menuFilter), "f", [.command], .filter))
+        editMenu.addItem(item("Quick Filter…", #selector(menuFilter), "f", [.command], .filter, symbol: "line.3.horizontal.decrease.circle"))
         top(tr("Edit"), editMenu)
 
         // View — list style, sorting/visibility toggles, side panes, chrome.
         let viewMenu = NSMenu(title: tr("View"))
         self.viewMenu = viewMenu
         viewMenu.delegate = self
-        viewMenu.addItem(item("Full View", #selector(menuViewFull), "1", [.command], .viewFull))
-        viewMenu.addItem(item("Brief View", #selector(menuViewBrief), "2", [.command], .viewBrief))
-        viewMenu.addItem(item("Thumbnails", #selector(menuViewThumbnails), "3", [.command], .viewThumbnails))
+        viewMenu.addItem(item("Full View", #selector(menuViewFull), "1", [.command], .viewFull, symbol: "list.bullet"))
+        viewMenu.addItem(item("Brief View", #selector(menuViewBrief), "2", [.command], .viewBrief, symbol: "rectangle.split.3x1"))
+        viewMenu.addItem(item("Thumbnails", #selector(menuViewThumbnails), "3", [.command], .viewThumbnails, symbol: "square.grid.2x2"))
         viewMenu.addItem(.separator())
         let foldersFirstItem = toggle("Folders First", #selector(menuToggleFoldersFirst),
                                       on: AppSettings.foldersFirst(for: .left),
-                                      key: "l", mods: [.command, .shift])
+                                      key: "l", mods: [.command, .shift], symbol: "folder")
         applyDefaultKeyState(foldersFirstItem, .foldersFirst)
         viewMenu.addItem(foldersFirstItem)
-        viewMenu.addItem(toggle("Color by File Type", #selector(menuToggleColor), on: AppSettings.colorByType))
-        viewMenu.addItem(item("Show Hidden Files", #selector(menuToggleHidden), ".", [.command, .shift]))
+        viewMenu.addItem(toggle("Color by File Type", #selector(menuToggleColor), on: AppSettings.colorByType, symbol: "paintpalette"))
+        viewMenu.addItem(item("Show Hidden Files", #selector(menuToggleHidden), ".", [.command, .shift], symbol: "eye.slash"))
         viewMenu.addItem(.separator())
         viewMenu.addItem(item("Directory Tree", #selector(menuToggleTree), "d", [.command, .shift], .tree))
         viewMenu.addItem(item("Branch View", #selector(menuBranchView), "b", [.command, .shift], .branch))
-        viewMenu.addItem(item("Quick View Panel", #selector(menuQuickViewPanel), "q", [.control]))
+        viewMenu.addItem(item("Quick View Panel", #selector(menuQuickViewPanel), "q", [.control], symbol: "sidebar.right"))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(toggle("Show Drive Buttons", #selector(menuToggleDriveBar), on: AppSettings.showDriveBar))
-        viewMenu.addItem(toggle("Show Drive Dropdown", #selector(menuToggleDriveDropdown), on: AppSettings.showDriveDropdown))
+        viewMenu.addItem(toggle("Show Drive Buttons", #selector(menuToggleDriveBar), on: AppSettings.showDriveBar, symbol: "externaldrive"))
+        viewMenu.addItem(toggle("Show Drive Dropdown", #selector(menuToggleDriveDropdown), on: AppSettings.showDriveDropdown, symbol: "chevron.down.square"))
         // No key: ⌘L stays "focus the command line", which also reveals it for
         // one command while this is off.
-        viewMenu.addItem(toggle("Show Command Line", #selector(menuToggleCommandLine), on: AppSettings.showCommandLine))
-        viewMenu.addItem(toggle("Show Function Key Bar", #selector(menuToggleFunctionKeyBar), on: AppSettings.showFunctionKeyBar))
-        viewMenu.addItem(item("Customize Toolbar…", #selector(menuCustomizeToolbar)))
+        viewMenu.addItem(toggle("Show Command Line", #selector(menuToggleCommandLine), on: AppSettings.showCommandLine, symbol: "rectangle.bottomthird.inset.filled"))
+        viewMenu.addItem(toggle("Show Function Key Bar", #selector(menuToggleFunctionKeyBar), on: AppSettings.showFunctionKeyBar, symbol: "keyboard"))
+        viewMenu.addItem(item("Customize Toolbar…", #selector(menuCustomizeToolbar), symbol: "slider.horizontal.3"))
         viewMenu.addItem(.separator())
         viewMenu.addItem(item("Refresh", #selector(menuRefresh), "r", [.command], .refresh))
         top(tr("View"), viewMenu)
 
         // Go — history, places, the two-panel moves, servers.
         let goMenu = NSMenu(title: tr("Go"))
-        goMenu.addItem(item("Back", #selector(menuGoBack), "["))
-        goMenu.addItem(item("Forward", #selector(menuGoForward), "]"))
-        goMenu.addItem(item("Enclosing Folder", #selector(menuGoUp), String(UnicodeScalar(NSUpArrowFunctionKey)!)))
+        goMenu.addItem(item("Back", #selector(menuGoBack), "[", symbol: "arrow.left"))
+        goMenu.addItem(item("Forward", #selector(menuGoForward), "]", symbol: "arrow.right"))
+        goMenu.addItem(item("Enclosing Folder", #selector(menuGoUp), String(UnicodeScalar(NSUpArrowFunctionKey)!), symbol: "arrow.up"))
         goMenu.addItem(.separator())
-        goMenu.addItem(item("Home", #selector(menuGoHome), "h", [.command, .shift]))
-        goMenu.addItem(item("Go to Folder…", #selector(menuGoToFolder), "g", [.command, .shift]))
+        goMenu.addItem(item("Home", #selector(menuGoHome), "h", [.command, .shift], symbol: "house"))
+        goMenu.addItem(item("Go to Folder…", #selector(menuGoToFolder), "g", [.command, .shift], symbol: "folder.badge.questionmark"))
         goMenu.addItem(.separator())
-        goMenu.addItem(item("Open Folder in Other Panel", #selector(menuOpenInOther), "o", [.command, .shift], .openInOther))
+        goMenu.addItem(item("Open Folder in Other Panel", #selector(menuOpenInOther), "o", [.command, .shift], .openInOther, symbol: "arrow.right.square"))
         // ⌘= — TC-family "target = source" (Krusader Ctrl+=). The Lister window's
         // ⌘= zoom is untouched: its local key monitor swallows the event first.
-        goMenu.addItem(item("Same Folder as Active in Other Panel", #selector(menuMatchOther), "=", [.command], .matchOther))
+        goMenu.addItem(item("Same Folder as Active in Other Panel", #selector(menuMatchOther), "=", [.command], .matchOther, symbol: "equal.square"))
         goMenu.addItem(item("Swap Panels", #selector(menuSwapPanels), "u", [.command], .swap))
         goMenu.addItem(.separator())
-        goMenu.addItem(item("Connect to Server…", #selector(menuConnectServer), "k"))
-        goMenu.addItem(item("Clean Up Incomplete Uploads…", #selector(menuCleanupUploads)))
+        goMenu.addItem(item("Connect to Server…", #selector(menuConnectServer), "k", symbol: AppCommand.sftp.symbol))
+        goMenu.addItem(item("Clean Up Incomplete Uploads…", #selector(menuCleanupUploads), symbol: "xmark.icloud"))
         top(tr("Go"), goMenu)
 
         // Commands — the tools that work on both panels or outside them.
@@ -287,12 +297,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cmdMenu.addItem(item("Find Files…", #selector(menuFindFiles), "f", [.command, .shift], .find))
         cmdMenu.addItem(item("Multi-Rename Tool…", #selector(menuMultiRename), "r", [.command, .shift], .multiRename))
         cmdMenu.addItem(.separator())
-        cmdMenu.addItem(item("Compare Directories", #selector(menuCompareDirs)))
-        cmdMenu.addItem(item("Compare by Content", #selector(menuCompareContent)))
-        cmdMenu.addItem(item("Synchronize Directories…", #selector(menuSyncDirs)))
+        cmdMenu.addItem(item("Compare Directories", #selector(menuCompareDirs), symbol: "rectangle.split.2x1"))
+        cmdMenu.addItem(item("Compare by Content", #selector(menuCompareContent), symbol: "doc.text.magnifyingglass"))
+        cmdMenu.addItem(item("Synchronize Directories…", #selector(menuSyncDirs), symbol: "arrow.triangle.2.circlepath"))
         cmdMenu.addItem(.separator())
         cmdMenu.addItem(item("Open in Terminal", #selector(menuOpenTerminal), "t", [.command, .shift], .openTerminal))
-        let termAppItem = NSMenuItem(title: tr("Terminal App"), action: nil, keyEquivalent: "")
+        let termAppItem = item("Terminal App", nil, symbol: "terminal")
         let termAppMenu = NSMenu(title: tr("Terminal App"))
         termAppMenu.delegate = self                 // populated dynamically
         termAppItem.submenu = termAppMenu
@@ -317,13 +327,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Window — the standard block plus tab switching; AppKit appends the
         // window list.
         let windowMenu = NSMenu(title: tr("Window"))
-        windowMenu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
-        windowMenu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
+        windowMenu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", symbol: "minus.rectangle"))
+        windowMenu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:)), symbol: "arrow.up.left.and.arrow.down.right"))
         windowMenu.addItem(.separator())
-        windowMenu.addItem(item("Next Tab", #selector(menuNextTab), "\t", [.control]))
-        windowMenu.addItem(item("Previous Tab", #selector(menuPreviousTab), "\t", [.control, .shift]))
+        windowMenu.addItem(item("Next Tab", #selector(menuNextTab), "\t", [.control], symbol: "arrow.right.to.line"))
+        windowMenu.addItem(item("Previous Tab", #selector(menuPreviousTab), "\t", [.control, .shift], symbol: "arrow.left.to.line"))
         windowMenu.addItem(.separator())
-        windowMenu.addItem(item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))))
+        windowMenu.addItem(item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), symbol: "macwindow.on.rectangle"))
         top(tr("Window"), windowMenu)
         NSApp.windowsMenu = windowMenu
 
@@ -333,10 +343,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // search field before any item's key equivalent is consulted, so the
         // actual shortcut is the local key monitor installed in
         // applicationDidFinishLaunching (helpKeyMonitor).
-        helpMenu.addItem(item("Double Finder Help", #selector(menuShowHelp), "?"))
+        helpMenu.addItem(item("Double Finder Help", #selector(menuShowHelp), "?", symbol: "questionmark.circle"))
         helpMenu.addItem(.separator())
-        helpMenu.addItem(item("Project Page", #selector(menuProjectPage)))
-        helpMenu.addItem(item("Report an Issue", #selector(menuReportIssue)))
+        helpMenu.addItem(item("Project Page", #selector(menuProjectPage), symbol: "globe"))
+        helpMenu.addItem(item("Report an Issue", #selector(menuReportIssue), symbol: "ladybug"))
         top(tr("Help"), helpMenu)
         NSApp.helpMenu = helpMenu
 
@@ -360,6 +370,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let installed = mainVC()?.installedTerminals() ?? ["Terminal"]
             for name in installed {
                 let item = NSMenuItem(title: name, action: #selector(menuSetTerminalApp(_:)), keyEquivalent: "")
+                item.image = menuImage("terminal")
                 item.target = self
                 item.representedObject = name
                 item.state = (name == current) ? .on : .off
@@ -368,13 +379,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if AppSettings.isAppPath(current) {   // hand-picked app: list it by name, checked
                 let item = NSMenuItem(title: AppSettings.appDisplayName(current),
                                       action: #selector(menuSetTerminalApp(_:)), keyEquivalent: "")
+                item.image = menuImage("terminal")
                 item.target = self
                 item.representedObject = current
                 item.state = .on
                 menu.addItem(item)
             }
             menu.addItem(.separator())
-            let other = NSMenuItem(title: tr("Other…"), action: #selector(menuChooseTerminalApp), keyEquivalent: "")
+            let other = item("Other…", #selector(menuChooseTerminalApp), symbol: "folder")
             other.target = self
             menu.addItem(other)
             return
@@ -386,10 +398,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard menu === favoritesMenu else { return }
         menu.removeAllItems()
 
-        let addItem = NSMenuItem(title: tr("Add Current Folder"), action: #selector(menuAddFavorite), keyEquivalent: "b")
+        let addItem = item("Add Current Folder", #selector(menuAddFavorite), "b", symbol: "star")
         addItem.target = self
         menu.addItem(addItem)
-        let organizeItem = NSMenuItem(title: tr("Organize Favorites…"), action: #selector(menuOrganizeFavorites), keyEquivalent: "")
+        let organizeItem = item("Organize Favorites…", #selector(menuOrganizeFavorites), symbol: "star.circle")
         organizeItem.target = self
         menu.addItem(organizeItem)
 
@@ -399,6 +411,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func favItem(_ fav: FavoriteItem) -> NSMenuItem {
             let item = NSMenuItem(title: fav.displayName,
                                   action: #selector(menuGoFavorite(_:)), keyEquivalent: "")
+            item.image = menuImage("folder")
             item.toolTip = fav.path
             item.representedObject = fav.path
             item.target = self
@@ -407,13 +420,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for fav in top { menu.addItem(favItem(fav)) }
         for (groupName, members) in groups {
             let groupItem = NSMenuItem(title: groupName, action: nil, keyEquivalent: "")
+            groupItem.image = menuImage("folder.fill")
             let sub = NSMenu(title: groupName)
             for fav in members { sub.addItem(favItem(fav)) }
             groupItem.submenu = sub
             menu.addItem(groupItem)
         }
         menu.addItem(.separator())
-        let removeItem = NSMenuItem(title: tr("Remove Current Folder"), action: #selector(menuRemoveFavorite), keyEquivalent: "")
+        let removeItem = item("Remove Current Folder", #selector(menuRemoveFavorite), symbol: "star.slash")
         removeItem.target = self
         menu.addItem(removeItem)
     }
@@ -438,8 +452,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let it = NSMenuItem(title: tr("Open %@", reg.extensionObject.displayName),
                                 action: #selector(menuOpenPluginDrive(_:)), keyEquivalent: "")
             it.target = self
-            it.image = NSImage(systemSymbolName: reg.extensionObject.symbolName,
-                               accessibilityDescription: reg.extensionObject.displayName)
+            it.image = menuImage(reg.extensionObject.symbolName) ?? menuImage("externaldrive")
             it.representedObject = reg.driveID
             menu.addItem(it)
         }
@@ -447,26 +460,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for reg in manager.commands {
             let it = NSMenuItem(title: reg.extensionObject.title,
                                 action: #selector(menuRunPluginCommand(_:)), keyEquivalent: "")
+            it.image = menuImage(reg.extensionObject.symbolName) ?? menuImage("puzzlepiece.extension")
             it.target = self
             it.representedObject = reg.id
             menu.addItem(it)
         }
         if manager.fileSystems.isEmpty, manager.commands.isEmpty {
-            let none = NSMenuItem(title: tr("No Plugins Installed"), action: nil, keyEquivalent: "")
+            let none = item("No Plugins Installed", nil, symbol: "puzzlepiece.extension")
             none.isEnabled = false
             menu.addItem(none)
         }
         menu.addItem(.separator())
-        let folder = NSMenuItem(title: tr("Open Plugins Folder"), action: #selector(menuOpenPluginsFolder),
-                                keyEquivalent: "")
+        let folder = item("Open Plugins Folder", #selector(menuOpenPluginsFolder), symbol: "folder")
         folder.target = self
         menu.addItem(folder)
-        let manage = NSMenuItem(title: tr("Manage Plugins…"), action: #selector(menuManagePlugins),
-                                keyEquivalent: "")
+        let manage = item("Manage Plugins…", #selector(menuManagePlugins), symbol: "puzzlepiece.extension")
         manage.target = self
         menu.addItem(manage)
-        let guide = NSMenuItem(title: tr("Plugin Development Guide"), action: #selector(menuPluginGuide),
-                               keyEquivalent: "")
+        let guide = item("Plugin Development Guide", #selector(menuPluginGuide), symbol: "book.closed")
         guide.target = self
         menu.addItem(guide)
     }
