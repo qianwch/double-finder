@@ -76,6 +76,47 @@ enum LocalCopyProgress {
         }
     }
 
+    /// Returns skipped bytes for callers that sized the entire source up front.
+    /// A folder is never removed, even if the destination changes while queued.
+    static func copyMerging(from source: String, to target: String, existing: ConflictPolicy?,
+                            report: @escaping @Sendable (Int64) -> Void,
+                            shouldCancel: @escaping @Sendable () -> Bool) throws -> Int64 {
+        if shouldCancel() { throw CancellationError() }
+        var dst = stat()
+        guard lstat(target, &dst) == 0 else {
+            guard errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            try copy(from: source, to: target, report: report, shouldCancel: shouldCancel)
+            return 0
+        }
+        let conflict = CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: target])
+        guard let existing else { throw conflict }
+        var src = stat()
+        guard lstat(source, &src) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard src.st_dev != dst.st_dev || src.st_ino != dst.st_ino else { throw conflict }
+
+        if src.st_mode & S_IFMT == S_IFDIR, dst.st_mode & S_IFMT == S_IFDIR {
+            var skipped: Int64 = 0
+            for name in try FileManager.default.contentsOfDirectory(atPath: source) {
+                skipped += try copyMerging(from: (source as NSString).appendingPathComponent(name),
+                                           to: (target as NSString).appendingPathComponent(name),
+                                           existing: existing, report: report, shouldCancel: shouldCancel)
+            }
+            return skipped
+        }
+        if existing == .skip { return totalSize([source], shouldCancel: shouldCancel) }
+        guard src.st_mode & S_IFMT == S_IFREG, dst.st_mode & S_IFMT == S_IFREG else { throw conflict }
+
+        // Commit only a finished file. A failed or cancelled copy keeps the old
+        // file intact, and rename cannot recursively replace a directory.
+        let parent = (target as NSString).deletingLastPathComponent
+        let staging = (parent as NSString).appendingPathComponent(".df-copy-" + UUID().uuidString)
+        defer { unlink(staging) }
+        try copy(from: source, to: staging, report: report, shouldCancel: shouldCancel)
+        if shouldCancel() { throw CancellationError() }
+        if rename(staging, target) != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return 0
+    }
+
     /// One source-only sizing pass; count data forks, matching copy callbacks.
     /// Never follows links, and checks cancellation between directory entries.
     static func totalSize(_ paths: [String], shouldCancel: @Sendable () -> Bool) -> Int64 {

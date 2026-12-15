@@ -120,9 +120,16 @@ struct PluginFS: VirtualFS {
             }
             return
         }
-        if fm.fileExists(atPath: target) { try? fm.removeItem(atPath: target) }
+        let staging = (dir as NSString).appendingPathComponent(".df-download-" + UUID().uuidString)
+        defer { unlink(staging) }
         let reporter = DeltaReporter(progress)
-        try await s.download(path, to: URL(fileURLWithPath: target), progress: { reporter.report($0) })
+        try await s.download(path, to: URL(fileURLWithPath: staging), progress: { reporter.report($0) })
+        try Task.checkCancellation()
+        if isCancelled?() == true { throw CancellationError() }
+        // Commit only a complete file. Never remove a newly arrived directory.
+        guard Darwin.rename(staging, target) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: target])
+        }
     }
 
     /// Stores a local file, or a whole directory tree, into the drive folder
@@ -165,12 +172,15 @@ struct PluginFS: VirtualFS {
         try FileContentTransfer.validateWithinTransfer(from: path, toDirectory: dir, as: newName)
         try Task.checkCancellation()
         if isCancelled?() == true { throw CancellationError() }
-        do {
-            if move { try await s.move(path, toDirectory: dir) } else { try await s.copy(path, toDirectory: dir) }
-            if newName != leaf(path) { try await s.rename(join(dir, leaf(path)), to: newName) }
-            return
-        } catch PluginError.unsupported {
-            // fall through to the relay
+        // Native copy/move accepts a directory only. Renaming after it lands
+        // could overwrite the very file the user selected Keep Both to protect.
+        if newName == leaf(path) {
+            do {
+                if move { try await s.move(path, toDirectory: dir) } else { try await s.copy(path, toDirectory: dir) }
+                return
+            } catch PluginError.unsupported {
+                // fall through to the relay
+            }
         }
         let tmp = (NSTemporaryDirectory() as NSString)
             .appendingPathComponent("DoubleFinder-PluginRelay/\(UUID().uuidString)")

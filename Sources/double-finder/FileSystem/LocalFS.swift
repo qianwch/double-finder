@@ -93,48 +93,52 @@ class LocalFS: VirtualFS {
     }
 
     func copy(from: String, to: String) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            let destURL = URL(fileURLWithPath: to)
-            let srcURL = URL(fileURLWithPath: from)
-            let dest = destURL.appendingPathComponent(srcURL.lastPathComponent)
-            if fm.fileExists(atPath: dest.path) {
-                try fm.removeItem(at: dest)
-            }
-            try fm.copyItem(at: srcURL, to: dest)
-        }.value
+        let target = (to as NSString).appendingPathComponent((from as NSString).lastPathComponent)
+        try await copy(from: from, toFile: target)
     }
 
-    /// Copy to an explicit target path (rename-on-copy from the F5 confirm
-    /// dialog); overwrites an existing target.
     func copy(from: String, toFile target: String) async throws {
+        try await copy(from: from, toFile: target, progress: { _ in }, shouldCancel: { false })
+    }
+
+    /// A nil policy means the interactive preflight did not approve a replacement.
+    /// Direct, non-interactive callers can supply a policy for all file conflicts.
+    @discardableResult
+    func copy(from: String, toFile target: String, existing: ConflictPolicy? = .overwrite,
+              progress: @escaping @Sendable (Int64) -> Void,
+              shouldCancel: @escaping @Sendable () -> Bool) async throws -> Int64 {
         try await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            if fm.fileExists(atPath: target) { try fm.removeItem(atPath: target) }
-            try fm.copyItem(atPath: from, toPath: target)
+            try LocalCopyProgress.copyMerging(from: from, to: target, existing: existing,
+                                              report: progress, shouldCancel: shouldCancel)
         }.value
     }
 
-    /// Progress-capable local copy, including AFP/SMB-mounted destinations.
-    func copy(from: String, toFile target: String,
-              progress: @escaping @Sendable (Int64) -> Void,
-              shouldCancel: @escaping @Sendable () -> Bool) async throws {
+    /// New targets use FileManager's no-replace move. Only approved ordinary
+    /// files may replace each other. Never remove a directory to make room.
+    func move(from: String, toFile target: String, existing: ConflictPolicy? = .overwrite,
+              shouldCancel: @escaping @Sendable () -> Bool = { false }) async throws {
         try await Task.detached(priority: .userInitiated) {
             if shouldCancel() { throw CancellationError() }
-            let fm = FileManager.default
-            // lstat also recognizes dangling destination symlinks.
-            var info = stat()
-            if lstat(target, &info) == 0 { try fm.removeItem(atPath: target) }
-            try LocalCopyProgress.copy(from: from, to: target, report: progress, shouldCancel: shouldCancel)
-        }.value
-    }
-
-    /// Move to an explicit target path (rename-on-move); overwrites an existing target.
-    func move(from: String, toFile target: String) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            if fm.fileExists(atPath: target) { try fm.removeItem(atPath: target) }
-            try fm.moveItem(atPath: from, toPath: target)
+            var dst = stat()
+            guard lstat(target, &dst) == 0 else {
+                guard errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                try FileManager.default.moveItem(atPath: from, toPath: target)
+                return
+            }
+            if existing == .skip { return }
+            var src = stat()
+            guard existing == .overwrite, lstat(from, &src) == 0,
+                  src.st_mode & S_IFMT == S_IFREG, dst.st_mode & S_IFMT == S_IFREG,
+                  src.st_dev != dst.st_dev || src.st_ino != dst.st_ino else {
+                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: target])
+            }
+            if Darwin.rename(from, target) == 0 { return }
+            guard errno == EXDEV else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            // Cross-volume: commit the staged copy before unlinking the source.
+            _ = try LocalCopyProgress.copyMerging(from: from, to: target, existing: .overwrite,
+                                                  report: { _ in }, shouldCancel: shouldCancel)
+            if shouldCancel() { throw CancellationError() }
+            guard unlink(from) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }.value
     }
 
@@ -163,27 +167,14 @@ class LocalFS: VirtualFS {
     /// Copies `from` to `destBase/relativePath`, creating intermediate folders —
     /// preserving the source's directory hierarchy (like cd base && tar c rel).
     func copyPreservingPath(from src: String, toBaseDir destBase: String, relativePath rel: String) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            let target = (destBase as NSString).appendingPathComponent(rel)
-            let targetDir = (target as NSString).deletingLastPathComponent
-            try fm.createDirectory(atPath: targetDir, withIntermediateDirectories: true)
-            if fm.fileExists(atPath: target) { try fm.removeItem(atPath: target) }
-            try fm.copyItem(atPath: src, toPath: target)
-        }.value
+        let target = (destBase as NSString).appendingPathComponent(rel)
+        try await createDirectory((target as NSString).deletingLastPathComponent)
+        try await copy(from: src, toFile: target)
     }
 
     func move(from: String, to: String) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            let destURL = URL(fileURLWithPath: to)
-            let srcURL = URL(fileURLWithPath: from)
-            let dest = destURL.appendingPathComponent(srcURL.lastPathComponent)
-            if fm.fileExists(atPath: dest.path) {
-                try fm.removeItem(at: dest)
-            }
-            try fm.moveItem(at: srcURL, to: dest)
-        }.value
+        let target = (to as NSString).appendingPathComponent((from as NSString).lastPathComponent)
+        try await move(from: from, toFile: target)
     }
 
     func delete(_ path: String) async throws {

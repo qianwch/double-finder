@@ -27,7 +27,8 @@ struct TransferRateSampler {
 }
 
 class ProgressSheet: NSWindowController {
-    private let operation: FileOperation
+    let operation: FileOperation
+    private weak var lastPhase: FileOperation?
     private var progressBar: NSProgressIndicator!
     private var operationLabel: NSTextField!
     private var fileLabel: NSTextField!
@@ -44,7 +45,7 @@ class ProgressSheet: NSWindowController {
 
     init(operation: FileOperation) {
         self.operation = operation
-        let hasStats = operation.bytesTransferred != nil || operation.transferUnits != nil || operation.transferUnitsProvider != nil
+        let hasStats = operation.phases != nil || operation.bytesTransferred != nil || operation.transferUnits != nil || operation.transferUnitsProvider != nil
         let window = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: hasStats ? 460 : 420, height: hasStats ? 164 : 140),
             styleMask: [.titled, .nonactivatingPanel],
@@ -168,6 +169,11 @@ class ProgressSheet: NSWindowController {
 
     @MainActor
     private func updateUI() {
+        let operation = self.operation.activePhase ?? self.operation
+        if operation !== lastPhase {
+            rateSampler = TransferRateSampler()
+            lastPhase = operation
+        }
         fileLabel.stringValue = operation.currentFile
         var fraction: Double? = operation.indeterminate ? nil : operation.progress
         var stats = ""
@@ -191,7 +197,7 @@ class ProgressSheet: NSWindowController {
             if !progressBar.isIndeterminate { progressBar.isIndeterminate = true; progressBar.startAnimation(nil) }
             percentLabel.stringValue = ""
         }
-        if operation.isComplete {
+        if self.operation.isComplete {
             timer?.invalidate()
             window?.sheetParent?.endSheet(window!, returnCode: .OK)
         }

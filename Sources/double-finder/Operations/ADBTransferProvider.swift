@@ -13,7 +13,9 @@ struct ADBTransferProvider: TransferProvider, Sendable {
         case .within(let move): return tr(move ? "Move" : "Copy")
         }
     }
-    @MainActor func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    @MainActor func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let move: Bool = { if case .within(let move) = mode { return move }; return false }()
         let op = FileOperation(type: move ? .move : .copy, sources: items.map(\.path), destination: destPath)
         op.indeterminate = true
@@ -25,9 +27,9 @@ struct ADBTransferProvider: TransferProvider, Sendable {
         let byPath = Dictionary(items.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
         op.perItemOperation = { [weak op] path in
             guard let op, let item = byPath[path] else { return }
-            let name = items.count == 1 ? (renameTo ?? item.name) : item.name
+            let name = plan.rename(for: path) ?? item.name
             guard !name.isEmpty, !name.contains("/"), ![".", ".."].contains(name) else { throw ADBError.invalidArgument }
-            try await transferTree(from: path, to: (destPath as NSString).appendingPathComponent(name),
+            try await transferTree(from: path, to: (plan.directory(for: path) as NSString).appendingPathComponent(name),
                                    isDirectory: item.isDirectory, isCancelled: { op.cancelRequested })
         }
         return op
@@ -142,7 +144,9 @@ struct ADBMaterializedUploadProvider: TransferProvider {
     let srcFS: VirtualFS
     let session: ADBSession
     @MainActor var verb: String { tr("Upload") }
-    @MainActor func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    @MainActor func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: .copy, sources: items.map(\.path), destination: destPath)
         op.customTitle = tr("Uploading")
         op.indeterminate = true
@@ -155,11 +159,11 @@ struct ADBMaterializedUploadProvider: TransferProvider {
                 guard !op.cancelRequested, !session.lifetime.isRemoved else { throw CancellationError() }
                 try Task.checkCancellation()
                 try await srcFS.exportItem(at: path, toLocalDirectory: URL(fileURLWithPath: temp), progress: { _ in })
-                let name = items.count == 1 ? (renameTo ?? item.name) : item.name
+                let name = plan.rename(for: path) ?? item.name
                 guard !name.isEmpty, !name.contains("/"), ![".", ".."].contains(name) else { throw ADBError.invalidArgument }
                 try await ADBTransferProvider(session: session, mode: .upload).transferTree(
                     from: (temp as NSString).appendingPathComponent((path as NSString).lastPathComponent),
-                    to: (destPath as NSString).appendingPathComponent(name), isDirectory: item.isDirectory,
+                    to: (plan.directory(for: path) as NSString).appendingPathComponent(name), isDirectory: item.isDirectory,
                     isCancelled: { op.cancelRequested })
             } catch {
                 await Task.detached { try? FileManager.default.removeItem(atPath: temp) }.value

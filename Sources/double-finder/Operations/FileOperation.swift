@@ -113,6 +113,9 @@ class FileOperation: ObservableObject {
     /// AND the custom recovery UI.
     var suppressFailureReport: Bool = false
 
+    /// A privileged cp to one directory cannot reproduce a merge or rename.
+    var allowsAdministratorRetry = true
+
     var title: String { customTitle ?? type.displayName }
 
     /// Synchronous on-disk size of a file or directory (recursive). Nonisolated:
@@ -154,7 +157,47 @@ class FileOperation: ObservableObject {
         self.fs = LocalFS()
     }
 
+    /// A phased transfer occupies one queue slot from scanning through cleanup.
+    /// The child keeps the provider's own byte counters, concurrency and process.
+    var phases: ((FileOperation) async throws -> Void)?
+    private(set) var activePhase: FileOperation?
+
+    func runPhase(_ child: FileOperation) async throws {
+        try Task.checkCancellation()
+        activePhase = child
+        defer { activePhase = nil }
+        await withCheckedContinuation { continuation in
+            child.onComplete = { continuation.resume() }
+            child.start()
+        }
+        child.onComplete = nil
+        failures.append(contentsOf: child.failures)
+        if let error = child.error { self.error = error }
+        if child.isCancelled || isCancelled { throw CancellationError() }
+        try Task.checkCancellation()
+    }
+
     func start() {
+        if let phases {
+            indeterminate = true
+            task = Task { @MainActor in
+                do {
+                    try Task.checkCancellation()
+                    try await phases(self)
+                } catch is CancellationError {
+                    isCancelled = true
+                } catch {
+                    self.error = error
+                    let path = (error as NSError).userInfo[NSFilePathErrorKey] as? String
+                    failures.append((path ?? destinationPath ?? currentFile, error))
+                }
+                self.phases = nil
+                progress = 1
+                isComplete = true
+                onComplete?()
+            }
+            return
+        }
         if let provider = transferUnitsProvider {
             // Sheet shows now (indeterminate "Preparing…"); expand units behind it.
             indeterminate = true
@@ -199,10 +242,11 @@ class FileOperation: ObservableObject {
                     switch type {
                     case .copy:
                         if let dest = destinationPath {
-                            if conflictPolicy == .skip, Self.destinationExists(source: path, in: dest) {
-                                continue
-                            }
-                            try await fs.copy(from: path, to: dest)
+                            let target = Self.destinationURL(source: path, in: dest).path
+                            let skipped = try await fs.copy(from: path, toFile: target, existing: conflictPolicy,
+                                                            progress: { self.reportBytes($0) },
+                                                            shouldCancel: { self.cancelRequested })
+                            totalBytes = max(0, totalBytes - skipped)
                         }
                     case .move:
                         if let dest = destinationPath {
@@ -215,6 +259,7 @@ class FileOperation: ObservableObject {
                         try await fs.delete(path)
                     }
                 } catch is CancellationError {
+                    isCancelled = true
                     break
                 } catch {
                     // One item failing must NOT abort the whole batch (e.g. a
@@ -272,6 +317,7 @@ class FileOperation: ObservableObject {
     func cancel() {
         isCancelled = true
         bytesLock.lock(); _cancelRequested = true; bytesLock.unlock()
+        activePhase?.cancel()
         processBox.process?.terminate()
         task?.cancel()
     }
@@ -290,8 +336,8 @@ class FileOperation: ObservableObject {
 
     /// Sources whose transfer into `destDir` would target themselves — either the
     /// item's effective target path equals the item itself (copy/move onto
-    /// itself; the local overwrite path deletes the destination first, which IS
-    /// the source → data loss), or the item is a folder that contains `destDir`
+    /// itself; overwriting during a move would delete the source), or the
+    /// item is a folder that contains `destDir`
     /// (folder into itself). `renameTo` is the single-item rename-on-transfer
     /// name: renaming within the source's own directory is legitimate and NOT
     /// blocked. Pure path logic; the caller must only apply it when source and

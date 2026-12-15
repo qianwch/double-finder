@@ -1417,10 +1417,9 @@ class MainViewController: NSViewController {
         }
     }
 
-    /// One transfer pipeline for every backend: prune → confirm → unified conflict
-    /// detection → Overwrite/Skip/Cancel → drop skipped → provider builds the op → dispatch.
+    /// Capture both endpoints before confirmation so navigation cannot retarget a queued job.
     private func runTransfer(items rawItems: [FileItem], destPanel: PanelState,
-                             provider: TransferProvider,
+                             provider: TransferProvider, move: Bool = false,
                              moveDeletingWith deleteProvider: DeleteProvider? = nil) {
         // Virtual listings (search results, branch view) carry a display *path*
         // in `name` (e.g. "sub/dir/file.docx") so files from different folders
@@ -1443,6 +1442,7 @@ class MainViewController: NSViewController {
         // Self-transfer can only happen when both panels address the same
         // namespace (both local / same SFTP host / same S3 store); across
         // namespaces equal-looking paths are different files.
+        let source = activePanelVC.panelState.fs
         let guardSelfTransfer = sharesNamespace(activePanelVC.panelState, destPanel)
         // TC-style destination field: single item → <dir>/<name> (editing the
         // last component renames on transfer); several items → <dir>/*.*.
@@ -1453,9 +1453,9 @@ class MainViewController: NSViewController {
         // A cross-backend move runs the copy pipeline, but the user asked for a
         // move — the confirm dialog must say so, not "Download"/"Upload".
         let verb = deleteProvider == nil ? provider.verb : tr("Move")
-        confirmTransfer(verb: verb, items: pruned, defaultDest: dest0) { [weak self] destInput, queued in
+        confirmTransfer(verb: verb, items: pruned, defaultDest: dest0) { [weak self] destInput, queued, mode in
             guard let self = self else { return }
-            Task { @MainActor in
+            Task { @MainActor [self] in
                 let parsed = await Task.detached(priority: .userInitiated) {
                     TransferDestination.parse(destInput, singleSourceName: singleName,
                                               isExistingDir: { path in
@@ -1471,9 +1471,8 @@ class MainViewController: NSViewController {
                 if guardSelfTransfer,
                    !FileOperation.selfTransferSources(pruned.map { $0.path }, destDir: dest,
                                                       renameTo: renameTo).isEmpty {
-                    // Refuse outright: the local overwrite path deletes the
-                    // destination first — which IS the source — so proceeding
-                    // would destroy data, not just be a no-op.
+                    // Reject before expanding a directory into its own tree
+                    // or allowing an overwrite to touch the source.
                     if let window = self.view.window {
                         let alert = NSAlert()
                         alert.alertStyle = .warning
@@ -1483,48 +1482,53 @@ class MainViewController: NSViewController {
                     }
                     return
                 }
-                guard let existing = await self.existingDestNames(of: pruned, at: dest,
-                                                                  destination: conflictDestination,
-                                                                  renameTo: renameTo) else { return }
-                let conflicts = pruned.filter { existing.contains(renameTo ?? $0.name) }
-                self.promptConflicts(conflicts) { [weak self] policy in
-                    guard let self = self, let policy = policy else { return }
-                    let skip = policy == .skip ? Set(conflicts.map { $0.name }) : []
-                    let toTransfer = pruned.filter { !skip.contains($0.name) }
-                    guard !toTransfer.isEmpty else { return }
-                    let op = provider.makeOperation(items: toTransfer, destPath: dest, renameTo: renameTo)
-                    self.dispatchOperation(op, queued: queued) { [weak self] in
-                        guard let self = self else { return }
-                        // Cross-backend move: sources go away only after every
-                        // copy unit succeeded (a failed/cancelled copy must not
-                        // destroy the originals).
-                        if let deleteProvider = deleteProvider, !op.isCancelled, op.failures.isEmpty {
-                            let delOp = deleteProvider.makeOperation(items: toTransfer)
-                            self.runOperation(delOp) { [weak self] in
-                                self?.activePanelVC.panelState.refresh()
-                                self?.inactivePanelVC.panelState.refresh()
-                            }
-                            return
-                        }
-                        self.activePanelVC.panelState.refresh()
-                        self.inactivePanelVC.panelState.refresh()
-                    }
+                let plan = TransferPlan(items: pruned, destination: dest, renameTo: renameTo)
+                let job = TransferJob(input: plan, source: source, destination: conflictDestination,
+                                      provider: provider, move: move, deleteAfterCopy: deleteProvider)
+                self.startTransfer(job, mode: mode, queued: queued) { [weak self] in
+                    self?.refreshBothPanels()
                 }
             }
         }
     }
 
-    /// UI boundary for conflict checking. nil means the check failed and the
-    /// transfer must stop; an empty set means it succeeded with no conflicts.
-    private func existingDestNames(of items: [FileItem], at dest: String,
-                                   destination: TransferConflictDestination,
-                                   renameTo: String? = nil) async -> Set<String>? {
-        do {
-            return try await TransferConflictChecker.existingNames(of: items, at: dest,
-                                                                    destination: destination, renameTo: renameTo)
-        } catch {
-            if let window = view.window { presentLocalizedError(error, in: window) }
-            return nil
+    private func startTransfer(_ job: TransferJob, mode: TransferConflictMode = .ask,
+                               queued: Bool = false, completion: @escaping () -> Void) {
+        let operation = job.operation(mode: mode) { [weak self] operation, conflict in
+            guard let self else { return .cancel }
+            return await self.promptConflict(conflict, job: job, operation: operation)
+        }
+        dispatchOperation(operation, queued: queued, completion: completion)
+    }
+
+    /// Foreground questions belong to this job's progress panel. A queued job
+    /// waits for unrelated sheets to finish instead of taking over their UI.
+    private func promptConflict(_ conflict: TransferPlan.Conflict, job: TransferJob,
+                                operation: FileOperation) async -> TransferPlan.Choice {
+        guard let window = view.window else { return .cancel }
+        var host = window
+        while let attached = window.attachedSheet {
+            if let progress = attached.windowController as? ProgressSheet,
+               progress.operation === operation, attached.attachedSheet == nil {
+                host = attached
+                break
+            }
+            do { try await Task.sleep(nanoseconds: 100_000_000) }
+            catch { return .cancel }
+            if view.window !== window { return .cancel }
+        }
+        guard !Task.isCancelled else { return .cancel }
+        let sheet = TransferConflictSheet(conflict, source: job.source, destination: job.destination)
+        let done = keepAlive(sheet)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                sheet.beginSheet(on: host) { answer in
+                    done()
+                    DispatchQueue.main.async { continuation.resume(returning: answer) }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in sheet.cancel() }
         }
     }
 
@@ -1562,7 +1566,7 @@ class MainViewController: NSViewController {
         return LocalCopyProvider(srcFS: src.fs, archiveRoot: archive)
     }
 
-    /// Routes a finished-conflict-resolution operation either to the modal
+    /// Routes a complete transfer job either to the modal
     /// progress sheet (run now) or onto the background transfer queue.
     private func dispatchOperation(_ op: FileOperation, queued: Bool, completion: @escaping () -> Void) {
         if queued {
@@ -1574,7 +1578,10 @@ class MainViewController: NSViewController {
 
     /// Adds an operation to the serial transfer queue and shows the toolbar indicator.
     private func enqueueOperation(_ op: FileOperation, completion: @escaping () -> Void) {
-        transferQueue.enqueue(op) { completion() }
+        transferQueue.enqueue(op) { [weak self, weak op] in
+            completion()
+            if let op, !op.suppressFailureReport { self?.reportOperationFailures(op) }
+        }
         ensureQueueIndicator()
     }
 
@@ -1600,11 +1607,13 @@ class MainViewController: NSViewController {
     /// Shows the Copy/Move confirmation with an editable destination, then calls
     /// `completion` with the chosen path (or nothing if cancelled).
     private func confirmTransfer(verb: String, items: [FileItem], defaultDest: String,
-                                 completion: @escaping (String, Bool) -> Void) {
-        guard let window = view.window else { completion(defaultDest, false); return }
+                                 completion: @escaping (String, Bool, TransferConflictMode) -> Void) {
+        guard let window = sheetHost() else { return }
         let sheet = TransferConfirmSheet(verb: verb, items: items, defaultDest: defaultDest)
         let done = keepAlive(sheet)
-        sheet.onConfirm = completion
+        sheet.onConfirm = { path, queued, mode in
+            DispatchQueue.main.async { completion(path, queued, mode) }
+        }
         sheet.beginSheet(on: window) { done() }
     }
 
@@ -1628,7 +1637,7 @@ class MainViewController: NSViewController {
             do {
                 let copyProvider = try transferProvider(forCopyFrom: src, to: dst)
                 runTransfer(items: activePanelVC.selectedOrCurrent, destPanel: dst,
-                            provider: copyProvider, moveDeletingWith: del)
+                            provider: copyProvider, move: true, moveDeletingWith: del)
             } catch {
                 if let window = view.window { presentLocalizedError(error, in: window) }
             }
@@ -1642,35 +1651,7 @@ class MainViewController: NSViewController {
             }
             provider = LocalMoveProvider()
         }
-        runTransfer(items: activePanelVC.selectedOrCurrent, destPanel: dst, provider: provider)
-    }
-
-    /// Shows the Overwrite / Skip / Cancel dialog for a precomputed conflict list,
-    /// or proceeds with .overwrite when there are none.
-    private func promptConflicts(_ conflicts: [FileItem], completion: @escaping (ConflictPolicy?) -> Void) {
-        guard !conflicts.isEmpty, let window = view.window else {
-            completion(.overwrite)
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = conflicts.count == 1
-            ? tr("1 item already exists in the destination")
-            : tr("%d items already exist in the destination", conflicts.count)
-        alert.informativeText = conflicts.count == 1
-            ? conflicts[0].name
-            : conflicts.prefix(5).map { $0.name }.joined(separator: ", ")
-                + (conflicts.count > 5 ? "…" : "")
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: tr("Overwrite"))
-        alert.addButton(withTitle: tr("Skip Existing"))
-        alert.addButton(withTitle: tr("Cancel"))
-        alert.beginSheetModal(for: window) { response in
-            switch response {
-            case .alertFirstButtonReturn: completion(.overwrite)
-            case .alertSecondButtonReturn: completion(.skip)
-            default: completion(nil)
-            }
-        }
+        runTransfer(items: activePanelVC.selectedOrCurrent, destPanel: dst, provider: provider, move: true)
     }
 
     /// F8: permanently delete (irreversible), always asks to confirm.
@@ -2915,8 +2896,8 @@ class MainViewController: NSViewController {
         }
         // Same guard F5/F6 uses: a folder dropped onto itself, into its own
         // subtree, or an item dropped back into its own parent. The local
-        // overwrite path deletes the destination first — which would BE the
-        // source. Ignore blocked drops silently: a small accidental drag often
+        // move path would delete the source on overwrite. Ignore blocked
+        // drops silently: a small accidental drag often
         // lands back on the source. F5/F6 keep their explicit warning.
         let blocked = Set(FileOperation.selfTransferSources(urls.map { $0.path }, destDir: destDir))
         let sources = urls.filter { !blocked.contains($0.path) }
@@ -2935,31 +2916,17 @@ class MainViewController: NSViewController {
     /// only after every unit succeeded (F6 cross-backend semantics).
     private func dropOntoRemote(_ urls: [URL], session: RemoteSession, destPanel: PanelState,
                                 destDir: String, move: Bool) {
-        let items = urls.compactMap { Self.localItem(at: $0.path) }
-        guard !items.isEmpty else { NSSound.beep(); return }
         let provider = session.transferProvider(download: false)
         let conflictDestination = TransferConflictDestination.remote(destPanel.fs)
-        Task { @MainActor in
-            guard let existing = await self.existingDestNames(of: items, at: destDir,
-                                                              destination: conflictDestination) else { return }
-            let conflicts = items.filter { existing.contains($0.name) }
-            self.promptConflicts(conflicts) { [weak self] policy in
-                guard let self = self, let policy = policy else { return }
-                let skip = policy == .skip ? Set(conflicts.map { $0.name }) : []
-                let toTransfer = items.filter { !skip.contains($0.name) }
-                guard !toTransfer.isEmpty else { return }
-                let op = provider.makeOperation(items: toTransfer, destPath: destDir, renameTo: nil)
-                self.runOperation(op) { [weak self] in
-                    guard let self = self else { return }
-                    if move, !op.isCancelled, op.failures.isEmpty {
-                        let delOp = DeleteProvider(sftp: nil, remoteFS: nil, permanent: true)
-                            .makeOperation(items: toTransfer)
-                        self.runOperation(delOp) { [weak self] in self?.refreshBothPanels() }
-                        return
-                    }
-                    self.refreshBothPanels()
-                }
-            }
+        Task { @MainActor [self] in
+            let items = await Task.detached(priority: .userInitiated) {
+                urls.compactMap { Self.localItem(at: $0.path) }
+            }.value
+            guard !items.isEmpty else { NSSound.beep(); return }
+            let job = TransferJob(input: TransferPlan(items: items, destination: destDir),
+                                  source: LocalFS(), destination: conflictDestination, provider: provider, move: move,
+                                  deleteAfterCopy: move ? DeleteProvider(sftp: nil, remoteFS: nil, permanent: true) : nil)
+            self.startTransfer(job) { [weak self] in self?.refreshBothPanels() }
         }
     }
 
@@ -2970,7 +2937,7 @@ class MainViewController: NSViewController {
 
     /// A `FileItem` for an on-disk path (what the transfer providers expect from
     /// a panel listing), nil when it doesn't exist.
-    static func localItem(at path: String) -> FileItem? {
+    nonisolated static func localItem(at path: String) -> FileItem? {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return nil }
         let a = (try? FileManager.default.attributesOfItem(atPath: path)) ?? [:]
@@ -3080,13 +3047,13 @@ class MainViewController: NSViewController {
     /// Shared operation factory for local drag-and-drop and paste.
     static func makeExternalImportOperation(sources: [String], destination dest: String,
                                             move: Bool, policy: ConflictPolicy) -> FileOperation {
-        let included = policy == .skip
+        let included = move && policy == .skip
             ? sources.filter { !FileOperation.destinationExists(source: $0, in: dest) }
             : sources
         let op = FileOperation(type: move ? .move : .copy, sources: included,
                                destination: dest, conflictPolicy: policy)
         if !move {
-            LocalCopyProvider.configurePathCopy(op, paths: included, destination: dest)
+            LocalCopyProvider.configurePathCopy(op, paths: included)
         }
         return op
     }
@@ -3099,32 +3066,20 @@ class MainViewController: NSViewController {
             .filter { ($0 as NSString).deletingLastPathComponent != dest }   // skip same-dir self-drop
         guard !sources.isEmpty else { NSSound.beep(); return }
 
-        let run: (ConflictPolicy) -> Void = { [weak self] policy in
-            guard let self = self else { return }
-            let op = Self.makeExternalImportOperation(sources: sources, destination: dest,
-                                                       move: move, policy: policy)
-            self.runOperation(op, completion: onDone)
+        guard FileOperation.selfTransferSources(sources, destDir: dest).isEmpty else {
+            NSSound.beep()
+            return
         }
-
-        let conflicts = sources.filter {
-            FileOperation.destinationExists(source: $0, in: dest)
-        }
-        guard !conflicts.isEmpty, let window = view.window else { run(.overwrite); return }
-
-        let alert = NSAlert()
-        alert.messageText = conflicts.count == 1
-            ? tr("1 item already exists in the destination")
-            : tr("%d items already exist in the destination", conflicts.count)
-        alert.informativeText = tr("Overwrite them, or skip the existing items?")
-        alert.addButton(withTitle: tr("Overwrite"))
-        alert.addButton(withTitle: tr("Skip Existing"))
-        alert.addButton(withTitle: tr("Cancel"))
-        alert.beginSheetModal(for: window) { resp in
-            switch resp {
-            case .alertFirstButtonReturn: run(.overwrite)
-            case .alertSecondButtonReturn: run(.skip)
-            default: break
-            }
+        Task { @MainActor in
+            let items = await Task.detached(priority: .userInitiated) {
+                sources.compactMap { Self.localItem(at: $0) }
+            }.value
+            guard !items.isEmpty else { NSSound.beep(); return }
+            let fs = LocalFS()
+            let provider: TransferProvider = move ? LocalMoveProvider() : LocalCopyProvider(srcFS: fs, archiveRoot: false)
+            let job = TransferJob(input: TransferPlan(items: items, destination: dest), source: fs,
+                                  destination: .local, provider: provider, move: move, deleteAfterCopy: nil)
+            self.startTransfer(job, completion: onDone)
         }
     }
 
@@ -3619,7 +3574,7 @@ class MainViewController: NSViewController {
         // /Applications): offer the Finder-style administrator retry.
         let denied = op.failures.filter { PrivilegedRunner.isPermissionDenied($0.error)
                                           && FileManager.default.fileExists(atPath: $0.path) }
-        let canElevate = !denied.isEmpty
+        let canElevate = op.allowsAdministratorRetry && !denied.isEmpty
             && (op.destinationPath.map { FileManager.default.fileExists(atPath: $0) } ?? true)
         if canElevate {
             if op.type == .delete { info += "\n\n" + tr("Retrying as administrator deletes the items permanently.") }

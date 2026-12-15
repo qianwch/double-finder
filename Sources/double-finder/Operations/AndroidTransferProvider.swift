@@ -19,7 +19,9 @@ struct AndroidTransferProvider: TransferProvider {
     }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: .copy, sources: items.map { $0.path }, destination: destPath)
         op.customTitle = direction == .download ? tr("Downloading") : tr("Uploading")
         op.currentFile = tr("Preparing…")
@@ -28,14 +30,14 @@ struct AndroidTransferProvider: TransferProvider {
 
         let sessionID = device.sessionID
         let registry = AndroidDeviceRegistry.shared
-        let newName = items.count == 1 ? renameTo : nil
-        let dest = destPath
 
         switch direction {
         case .download:
             op.transferUnitsProvider = {
                 var units: [FileOperation.Unit] = []
                 for item in items {
+                    let dest = plan.directory(for: item.path)
+                    let newName = plan.rename(for: item.path)
                     if item.isDirectory {
                         let rootName = newName ?? item.name
                         let files: [(relative: String, size: Int64)]
@@ -71,7 +73,9 @@ struct AndroidTransferProvider: TransferProvider {
                     var units: [FileOperation.Unit] = []
                     let fm = FileManager.default
                     for item in items {
-                            if Task.isCancelled { return [] }
+                        let dest = plan.directory(for: item.path)
+                        let newName = plan.rename(for: item.path)
+                        if Task.isCancelled { return [] }
                         var isDir: ObjCBool = false
                         fm.fileExists(atPath: item.path, isDirectory: &isDir)
                         if isDir.boolValue {
@@ -171,7 +175,9 @@ struct AndroidSameDeviceProvider: TransferProvider {
     @MainActor var verb: String { move ? tr("Move") : tr("Copy") }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: move ? .move : .copy,
                                sources: items.map { $0.path }, destination: destPath)
         op.customTitle = move ? tr("Moving") : tr("Copying")
@@ -182,12 +188,19 @@ struct AndroidSameDeviceProvider: TransferProvider {
         let sessionID = device.sessionID
         let registry = AndroidDeviceRegistry.shared
         let move = self.move
-        let dest = destPath
-        let newName = items.count == 1 ? renameTo : nil
 
         op.transferUnitsProvider = {
             items.map { item in
-                FileOperation.Unit(label: newName ?? item.name, bytes: item.size) { report in
+                let dest = plan.directory(for: item.path)
+                let newName = plan.rename(for: item.path)
+                return FileOperation.Unit(label: newName ?? item.name, bytes: item.size) { report in
+                    if let newName, !item.isDirectory {
+                        // Never land on the old name first: it may be the file being kept.
+                        try await Self.relayThroughTemp(registry: registry, sessionID: sessionID,
+                                                        item: item, dest: dest, name: newName, move: move)
+                        report(item.size)
+                        return
+                    }
                     do {
                         try await registry.transferOnDevice(sessionID, path: item.path,
                                                             toDir: dest, move: move)

@@ -25,6 +25,8 @@ final class DiskProgressTests: XCTestCase {
             let target = dest.appendingPathComponent("folder")
             try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
             try original.write(to: target.appendingPathComponent("old"))
+            try original.write(to: target.appendingPathComponent("file"))
+            try Data([4, 5]).write(to: source.appendingPathComponent("folder/new"))
             let op = MainViewController.makeExternalImportOperation(
                 sources: [source.appendingPathComponent("folder").path, source.appendingPathComponent("other").path],
                 destination: dest.path, move: false, policy: policy)
@@ -35,17 +37,14 @@ final class DiskProgressTests: XCTestCase {
             op.start()
             await fulfillment(of: [done], timeout: 10)
             XCTAssertTrue(op.failures.isEmpty)
-            let expected: Int64 = policy == .skip ? 2048 : 6144
+            let expected: Int64 = policy == .skip ? 2050 : 6146
             XCTAssertEqual(op.totalBytes, expected)
             XCTAssertEqual(op.bytesTransferred?(), expected)
             XCTAssertEqual(try Data(contentsOf: dest.appendingPathComponent("other")), Data(repeating: 2, count: 2048))
-            if policy == .skip {
-                XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("old")), original)
-                XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("file").path))
-            } else {
-                XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("file")), Data(repeating: 1, count: 4096))
-                XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("old").path))
-            }
+            XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("old")), original)
+            XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("new")), Data([4, 5]))
+            XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("file")),
+                           policy == .skip ? original : Data(repeating: 1, count: 4096))
             try FileManager.default.removeItem(at: dest)
             XCTAssertEqual(op.bytesTransferred?(), expected, "Progress must not depend on rescanning output")
             try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
@@ -223,7 +222,7 @@ final class DiskProgressTests: XCTestCase {
                             isSymlink: false, permissions: "")
         for rename in [nil, "renamed"] as [String?] {
             let output = dest.appendingPathComponent(rename ?? "source")
-            // Existing output must not inflate progress, and overwrite semantics remain.
+            // Merging keeps unrelated output without counting it as copied data.
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             try Data(repeating: 0, count: 65536).write(to: output.appendingPathComponent("obsolete"))
             let op = LocalCopyProvider(srcFS: LocalFS(), archiveRoot: false)
@@ -235,7 +234,7 @@ final class DiskProgressTests: XCTestCase {
             XCTAssertTrue(op.failures.isEmpty)
             XCTAssertEqual(op.transferredBytes, 8192)
             XCTAssertEqual(op.totalBytes, 8192)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: output.appendingPathComponent("obsolete").path))
+            XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("obsolete")), Data(repeating: 0, count: 65536))
             XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: output.appendingPathComponent("link").path), "nested/file")
             try FileManager.default.removeItem(at: output)
             XCTAssertEqual(op.bytesTransferred?(), 8192, "Removing output must not change bytes already copied")

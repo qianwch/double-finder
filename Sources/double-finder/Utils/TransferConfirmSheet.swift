@@ -6,13 +6,14 @@ final class TransferConfirmSheet: NSWindowController {
     private let verb: String              // "Copy" / "Move"
     private let defaultDest: String
     private let destField = NSTextField()
-    /// (destination, addToQueue)
-    var onConfirm: ((String, Bool) -> Void)?
+    private let policy = NSPopUpButton()
+    private let remember = NSButton(checkboxWithTitle: tr("Use as default"), target: nil, action: nil)
+    var onConfirm: ((String, Bool, TransferConflictMode) -> Void)?
 
     init(verb: String, items: [FileItem], defaultDest: String) {
         self.verb = verb
         self.defaultDest = defaultDest
-        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 150),
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 550, height: 164),
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = verb
         super.init(window: window)
@@ -34,6 +35,8 @@ final class TransferConfirmSheet: NSWindowController {
             countText = tr("%1$@ %2$d items (%3$@) to:", verb, items.count, list)
         }
         let titleLabel = NSTextField(wrappingLabelWithString: countText)
+        titleLabel.maximumNumberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.font = .systemFont(ofSize: 12)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(titleLabel)
@@ -45,6 +48,14 @@ final class TransferConfirmSheet: NSWindowController {
         destField.useSingleLineScrolling()
         destField.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(destField)
+
+        let conflicts = NSTextField(labelWithString: tr("Existing files"))
+        policy.addItems(withTitles: TransferConflictMode.allCases.map(\.title))
+        policy.selectItem(at: TransferConflictMode.allCases.firstIndex(of: .preferred()) ?? 0)
+        let options = NSStackView(views: [conflicts, policy, remember])
+        options.spacing = 10
+        options.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(options)
 
         let okBtn = NSButton(title: verb, target: self, action: #selector(confirmClicked))
         okBtn.bezelStyle = .rounded; okBtn.keyEquivalent = "\r"
@@ -66,6 +77,11 @@ final class TransferConfirmSheet: NSWindowController {
             destField.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
             destField.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
 
+            options.leadingAnchor.constraint(equalTo: destField.leadingAnchor),
+            options.trailingAnchor.constraint(lessThanOrEqualTo: destField.trailingAnchor),
+            options.topAnchor.constraint(equalTo: destField.bottomAnchor, constant: 12),
+            options.bottomAnchor.constraint(lessThanOrEqualTo: okBtn.topAnchor, constant: -12),
+
             okBtn.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
             okBtn.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
             queueBtn.trailingAnchor.constraint(equalTo: okBtn.leadingAnchor, constant: -10),
@@ -75,18 +91,18 @@ final class TransferConfirmSheet: NSWindowController {
         ])
     }
 
-    @objc private func confirmClicked() {
-        let dest = destField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !dest.isEmpty else { return }
-        window?.sheetParent?.endSheet(window!, returnCode: .OK)
-        onConfirm?(dest, false)
-    }
+    @objc private func confirmClicked() { confirm(queued: false) }
+    @objc private func queueClicked() { confirm(queued: true) }
 
-    @objc private func queueClicked() {
+    private func confirm(queued: Bool) {
         let dest = destField.stringValue.trimmingCharacters(in: .whitespaces)
         guard !dest.isEmpty else { return }
+        let mode = TransferConflictMode.allCases[policy.indexOfSelectedItem]
+        if remember.state == .on {
+            UserDefaults.standard.set(mode.rawValue, forKey: TransferConflictMode.defaultsKey)
+        }
         window?.sheetParent?.endSheet(window!, returnCode: .OK)
-        onConfirm?(dest, true)
+        onConfirm?(dest, queued, mode)
     }
 
     @objc private func cancelClicked() {

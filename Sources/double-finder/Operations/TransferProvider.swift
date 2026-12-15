@@ -12,32 +12,22 @@ protocol TransferProvider {
     /// Human-readable verb for the operation (e.g. "Copy", "Move", "Upload").
     @MainActor var verb: String { get }
 
-    /// Build a `FileOperation` that transfers `items` to `destPath`.
-    /// `renameTo` is the TC-style single-item rename-on-transfer: when the user
-    /// edits the confirm dialog's last path component, the (sole) item lands
-    /// under that name. Providers ignore it when several items are selected.
+    /// One operation for every destination directory in the resolved plan.
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation
+    func makeOperation(_ plan: TransferPlan) -> FileOperation
 }
 
 extension TransferProvider {
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String) -> FileOperation {
-        makeOperation(items: items, destPath: destPath, renameTo: nil)
+    func makeOperation(items: [FileItem], destPath: String, renameTo: String? = nil) -> FileOperation {
+        makeOperation(TransferPlan(items: items, destination: destPath, renameTo: renameTo))
     }
 }
 
 // MARK: - LocalCopyProvider
 
-/// Builds a local copy `FileOperation`, choosing between three sub-cases
-/// extracted verbatim from `MainViewController.actionCopy`'s local branch:
-///
-/// 1. **Archive source** (`archiveRoot == true`): extract via `srcFS.exportItem` while
-///    preserving path structure below the common ancestor.
-/// 2. **Expanded items** (any `item.depth > 0`): preserve structure below the
-///    common ancestor using `LocalFS.copyPreservingPath`.
-/// 3. **Flat / renamed**: copyfile reports byte deltas to the operation's counter;
-///    directory source sizing is deferred until start(), off the main actor.
+/// Local and archive copies share the same resolved target directories.
+/// An unresolved plan is also accepted for direct, non-interactive callers.
 struct LocalCopyProvider: TransferProvider {
     let srcFS: VirtualFS
     let archiveRoot: Bool
@@ -50,77 +40,72 @@ struct LocalCopyProvider: TransferProvider {
     @MainActor var verb: String { tr("Copy") }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: .copy,
                                sources: items.map { $0.path },
                                destination: destPath,
                                conflictPolicy: .overwrite)
-        let newName = items.count == 1 ? renameTo : nil
+        let structured = archiveRoot || items.contains(where: { $0.depth > 0 })
+        let base = structured && !plan.resolved ? LocalFS.commonAncestor(of: op.sourcePaths) : nil
+        func parent(for path: String) -> String {
+            guard let base else { return plan.directory(for: path) }
+            let relative = LocalFS.relativePath(path, base: base)
+            let folder = (relative as NSString).deletingLastPathComponent
+            return folder.isEmpty ? destPath : (destPath as NSString).appendingPathComponent(folder)
+        }
         if archiveRoot {
-            // Source is inside an archive: extract each entry instead of a
-            // plain local copy (the item paths are virtual). Preserve the
-            // structure below the selection's common ancestor, so an entry
-            // pulled from a deep sub-folder keeps its folder hierarchy
-            // (same behaviour as the local expanded-copy below).
-            let base = LocalFS.commonAncestor(of: items.map { $0.path })
-            let capturedSrcFS = srcFS
-            let dest = destPath
             op.indeterminate = true
-            op.perItemOperation = { path in
-                let rel = LocalFS.relativePath(path, base: base)
-                let relParent = (rel as NSString).deletingLastPathComponent
-                let targetDir = relParent.isEmpty ? dest : (dest as NSString).appendingPathComponent(relParent)
-                try await LocalFS().createDirectory(targetDir)
-                try await capturedSrcFS.exportItem(at: path, toLocalDirectory: URL(fileURLWithPath: targetDir), progress: { _ in })
-                // Rename-on-copy: ZipFS extracts under the entry's own name;
-                // move the extracted result to the requested one.
-                if let newName = newName {
-                    let extracted = (targetDir as NSString)
-                        .appendingPathComponent((path as NSString).lastPathComponent)
-                    let target = (targetDir as NSString).appendingPathComponent(newName)
-                    if extracted != target {
-                        try await LocalFS().move(from: extracted, toFile: target)
+            op.perItemOperation = { [weak op] path in
+                guard let op else { return }
+                try await plan.validateLocalParent(for: path)
+                let directory = parent(for: path)
+                try await LocalFS().createDirectory(directory)
+                let output = URL(fileURLWithPath: directory, isDirectory: true)
+                if let name = plan.rename(for: path) {
+                    // Extracting directly under the original name could overwrite
+                    // an unrelated file the user never agreed to replace.
+                    let temp = output.appendingPathComponent(".df-export-" + UUID().uuidString)
+                    try await LocalFS().createDirectory(temp.path)
+                    do {
+                        try await srcFS.exportItem(at: path, toLocalDirectory: temp, progress: { _ in })
+                        let extracted = temp.appendingPathComponent((path as NSString).lastPathComponent)
+                        try await LocalFS().copy(from: extracted.path, toFile: output.appendingPathComponent(name).path,
+                                                 existing: plan.localPolicy(for: path),
+                                                 progress: { _ in }, shouldCancel: { op.cancelRequested })
+                    } catch {
+                        await Task.detached { try? FileManager.default.removeItem(at: temp) }.value
+                        throw error
                     }
+                    await Task.detached { try? FileManager.default.removeItem(at: temp) }.value
+                } else {
+                    try await srcFS.exportItem(at: path, toLocalDirectory: output, progress: { _ in })
                 }
             }
-        } else if let newName = newName {
-            // Single-item rename-on-copy: explicit target path.
-            let target = (destPath as NSString).appendingPathComponent(newName)
-            configureByteProgress(op, items: items)
-            op.perItemOperation = { [weak op] path in
-                guard let op else { return }
-                try await LocalFS().copy(from: path, toFile: target,
-                                         progress: { [weak op] in op?.reportBytes($0) },
-                                         shouldCancel: { [weak op] in op?.cancelRequested ?? true })
-            }
-        } else if items.contains(where: { $0.depth > 0 }) {
-            // Some selected items come from expanded sub-folders: preserve
-            // structure below the selection's common ancestor folder, so
-            // shared parent folders aren't duplicated (tar/untar style).
-            let base = LocalFS.commonAncestor(of: items.map { $0.path })
-            let dest = destPath
-            op.indeterminate = true
-            op.perItemOperation = { path in
-                let rel = LocalFS.relativePath(path, base: base)
-                try await LocalFS().copyPreservingPath(from: path, toBaseDir: dest, relativePath: rel)
-            }
         } else {
-            configureByteProgress(op, items: items)
+            if base != nil { op.indeterminate = true }
+            else { configureByteProgress(op, items: items) }
             op.perItemOperation = { [weak op] path in
                 guard let op else { return }
-                let target = FileOperation.destinationURL(source: path, in: destPath).path
-                try await LocalFS().copy(from: path, toFile: target,
-                                         progress: { [weak op] in op?.reportBytes($0) },
-                                         shouldCancel: { [weak op] in op?.cancelRequested ?? true })
+                try await plan.validateLocalParent(for: path)
+                let directory = parent(for: path)
+                if structured { try await LocalFS().createDirectory(directory) }
+                let name = plan.rename(for: path) ?? (path as NSString).lastPathComponent
+                let target = (directory as NSString).appendingPathComponent(name)
+                let skipped = try await LocalFS().copy(from: path, toFile: target,
+                                                       existing: plan.localPolicy(for: path),
+                                                       progress: { op.reportBytes($0) },
+                                                       shouldCancel: { op.cancelRequested })
+                op.totalBytes = max(0, op.totalBytes - skipped)
             }
         }
         return op
     }
 
-    /// Drag-and-drop/paste has paths rather than cached file-list metadata.
-    /// Use the same copy callbacks as F5 and size the source on a worker once.
+    /// For directories and path-only imports, size the sources once on a worker.
     @MainActor
-    static func configurePathCopy(_ op: FileOperation, paths: [String], destination: String) {
+    static func configurePathCopy(_ op: FileOperation, paths: [String]) {
         op.bytesTransferred = { [weak op] in op?.transferredBytes ?? 0 }
         op.indeterminate = true
         op.prepareByteProgress = { [weak op] in
@@ -130,40 +115,16 @@ struct LocalCopyProvider: TransferProvider {
             }.value
             op.indeterminate = false
         }
-        op.perItemOperation = { [weak op] path in
-            guard let op else { return }
-            // Recheck at execution time: an item may appear while queued.
-            if op.conflictPolicy == .skip,
-               FileOperation.destinationExists(source: path, in: destination) {
-                let skipped = await Task.detached(priority: .utility) {
-                    LocalCopyProgress.totalSize([path], shouldCancel: { op.cancelRequested })
-                }.value
-                op.totalBytes = max(0, op.totalBytes - skipped)
-                return
-            }
-            let target = FileOperation.destinationURL(source: path, in: destination).path
-            try await LocalFS().copy(from: path, toFile: target,
-                                     progress: { [weak op] in op?.reportBytes($0) },
-                                     shouldCancel: { [weak op] in op?.cancelRequested ?? true })
-        }
     }
 
     @MainActor
     private func configureByteProgress(_ op: FileOperation, items: [FileItem]) {
-        op.bytesTransferred = { [weak op] in op?.transferredBytes ?? 0 }
         // File-list metadata already supplies ordinary file sizes. Directories
         // need one background source scan, never a scan of growing output trees.
         if items.contains(where: { $0.isDirectory && !$0.isSymlink }) {
-            let paths = items.map { $0.path }
-            op.indeterminate = true
-            op.prepareByteProgress = { [weak op] in
-                guard let op else { return }
-                op.totalBytes = await Task.detached(priority: .utility) {
-                    LocalCopyProgress.totalSize(paths, shouldCancel: { op.cancelRequested })
-                }.value
-                op.indeterminate = false
-            }
+            Self.configurePathCopy(op, paths: op.sourcePaths)
         } else {
+            op.bytesTransferred = { [weak op] in op?.transferredBytes ?? 0 }
             op.totalBytes = items.reduce(0) { $0 + ($1.isSymlink ? 0 : $1.size) }
         }
     }
@@ -171,24 +132,24 @@ struct LocalCopyProvider: TransferProvider {
 
 // MARK: - LocalMoveProvider
 
-/// Builds a local move `FileOperation`, extracted verbatim from
-/// `MainViewController.actionMove` — which sets NO byte-mode (the move shows the
-/// plain item-count progress bar, not bytes/speed), so neither does this.
 struct LocalMoveProvider: TransferProvider {
     @MainActor var verb: String { tr("Move") }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: .move,
                                sources: items.map { $0.path },
                                destination: destPath,
                                conflictPolicy: .overwrite)
-        if items.count == 1, let newName = renameTo {
-            // Single-item rename-on-move: explicit target path.
-            let target = (destPath as NSString).appendingPathComponent(newName)
-            op.perItemOperation = { path in
-                try await LocalFS().move(from: path, toFile: target)
-            }
+        op.perItemOperation = { [weak op] path in
+            guard let op else { return }
+            try await plan.validateLocalParent(for: path)
+            let name = plan.rename(for: path) ?? (path as NSString).lastPathComponent
+            let target = (plan.directory(for: path) as NSString).appendingPathComponent(name)
+            try await LocalFS().move(from: path, toFile: target, existing: plan.localPolicy(for: path),
+                                     shouldCancel: { op.cancelRequested })
         }
         return op
     }
@@ -220,7 +181,9 @@ struct SFTPTransferProvider: TransferProvider {
     }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: .copy,
                                sources: items.map { $0.path },
                                destination: destPath)
@@ -228,22 +191,21 @@ struct SFTPTransferProvider: TransferProvider {
 
         let conn = connection
         let byPath = Dictionary(items.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
-        let newName = items.count == 1 ? renameTo : nil
 
         switch direction {
         case .download:
             let total = items.reduce(Int64(0)) { $0 + $1.size }
             op.totalBytes = total
-            let names = items.map { newName ?? $0.name }
-            let dest = destPath
+            let outputs = items.map { (plan.directory(for: $0.path) as NSString).appendingPathComponent(plan.rename(for: $0.path) ?? $0.name) }
             op.bytesTransferred = {
-                names.reduce(Int64(0)) { $0 + FileOperation.sizeOnDisk((dest as NSString).appendingPathComponent($1)) }
+                outputs.reduce(Int64(0)) { $0 + FileOperation.sizeOnDisk($1) }
             }
             op.perItemOperation = { [weak op] path in
                 guard let op = op, byPath[path] != nil else { return }
                 let fs = SFTPFS(connection: conn)
                 // Rename-on-download: scp straight to the explicit local target.
-                let to = newName.map { (destPath as NSString).appendingPathComponent($0) } ?? destPath
+                let parent = plan.directory(for: path)
+                let to = plan.rename(for: path).map { (parent as NSString).appendingPathComponent($0) } ?? parent
                 try await fs.copy(from: path, to: to) { op.processBox.process = $0 }
             }
 
@@ -268,7 +230,8 @@ struct SFTPTransferProvider: TransferProvider {
                 guard let op = op, byPath[path] != nil else { return }
                 let fs = SFTPFS(connection: conn)
                 // Rename-on-upload: scp straight to the explicit remote target.
-                let to = newName.map { (destPath as NSString).appendingPathComponent($0) } ?? destPath
+                let parent = plan.directory(for: path)
+                let to = plan.rename(for: path).map { (parent as NSString).appendingPathComponent($0) } ?? parent
                 try await fs.upload(localPath: path, to: to) { op.reportBytes($0) }
             }
         }
@@ -297,7 +260,9 @@ struct SFTPSameHostProvider: TransferProvider {
     @MainActor var verb: String { move ? tr("Move") : tr("Copy") }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: move ? .move : .copy,
                                sources: items.map { $0.path }, destination: destPath)
         op.customTitle = move ? tr("Moving") : tr("Copying")
@@ -307,11 +272,11 @@ struct SFTPSameHostProvider: TransferProvider {
 
         let conn = connection
         let move = self.move
-        let dest = destPath
-        let newName = items.count == 1 ? renameTo : nil
         op.transferUnitsProvider = {
             items.map { item in
                 let src = item.path
+                let dest = plan.directory(for: src)
+                let newName = plan.rename(for: src)
                 return FileOperation.Unit(label: newName ?? item.name) { report in
                     let fs = SFTPFS(connection: conn)
                     try await fs.serverTransfer(from: src, toDir: dest, move: move, renameTo: newName)
@@ -347,7 +312,9 @@ struct S3TransferProvider: TransferProvider {
     }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: .copy, sources: items.map { $0.path }, destination: destPath)
         op.customTitle = downloading ? tr("Downloading") : tr("Uploading")
         op.currentFile = tr("Preparing…")
@@ -356,7 +323,6 @@ struct S3TransferProvider: TransferProvider {
 
         let capturedClient = client
         let capturedDownloading = downloading
-        let newName = items.count == 1 ? renameTo : nil
 
         op.transferUnitsProvider = {
             let preparation = Task.detached(priority: .userInitiated) { () -> [FileOperation.Unit] in
@@ -365,6 +331,8 @@ struct S3TransferProvider: TransferProvider {
                     // Each selected S3 item → file units.
                     for item in items {
                         if Task.isCancelled { return [] }
+                        let destPath = plan.directory(for: item.path)
+                        let newName = plan.rename(for: item.path)
                         let (b, key) = parseS3Path(item.path)
                         guard let b = b else { continue }
                         if item.isDirectory || key.hasSuffix("/") {
@@ -424,11 +392,12 @@ struct S3TransferProvider: TransferProvider {
                     }
                 } else {
                     // Upload: each selected local item → file units; dest is /bucket/prefix.
-                    let (db, dkDirRaw) = parseS3Path(destPath.hasSuffix("/") ? destPath : destPath + "/")
-                    guard let db = db else { return units }
-                    let destPrefix = dkDirRaw
                     for item in items {
                         if Task.isCancelled { return [] }
+                        let destPath = plan.directory(for: item.path)
+                        let newName = plan.rename(for: item.path)
+                        let (db, destPrefix) = parseS3Path(destPath.hasSuffix("/") ? destPath : destPath + "/")
+                        guard let db else { return units }
                         var isDir: ObjCBool = false
                         FileManager.default.fileExists(atPath: item.path, isDirectory: &isDir)
                         if isDir.boolValue {
@@ -494,7 +463,9 @@ struct S3CrossStoreProvider: TransferProvider {
     @MainActor var verb: String { tr("Copy") }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: .copy, sources: items.map { $0.path }, destination: destPath)
         op.customTitle = tr("Copying")
         op.currentFile = tr("Preparing…")
@@ -503,8 +474,7 @@ struct S3CrossStoreProvider: TransferProvider {
 
         let src = srcClient
         let dst = dstClient
-        let newName = items.count == 1 ? renameTo : nil
-        let (destBucket, destPrefix) = parseS3Path(destPath.hasSuffix("/") ? destPath : destPath + "/")
+        let (destBucket, _) = parseS3Path(destPath)
 
         func bounceUnit(srcBucket: String, srcKey: String, dstKey: String, size: Int64,
                         label: String) -> FileOperation.Unit {
@@ -523,6 +493,9 @@ struct S3CrossStoreProvider: TransferProvider {
             var units: [FileOperation.Unit] = []
             guard destBucket != nil else { return units }
             for item in items {
+                let destPath = plan.directory(for: item.path)
+                let newName = plan.rename(for: item.path)
+                let (_, destPrefix) = parseS3Path(destPath.hasSuffix("/") ? destPath : destPath + "/")
                 let (sb, sk) = parseS3Path(item.path)
                 guard let sb = sb, !sk.isEmpty else { continue }
                 if item.isDirectory || sk.hasSuffix("/") {
@@ -577,7 +550,9 @@ struct S3SameStoreProvider: TransferProvider {
     @MainActor var verb: String { move ? tr("Move") : tr("Copy") }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: move ? .move : .copy,
                                sources: items.map { $0.path }, destination: destPath)
         op.customTitle = move ? tr("Moving") : tr("Copying")
@@ -587,14 +562,16 @@ struct S3SameStoreProvider: TransferProvider {
 
         let client = self.client
         let move = self.move
-        let newName = items.count == 1 ? renameTo : nil
         // Destination dir → bucket + prefix (prefix keeps its trailing slash, "" at bucket root).
-        let (destBucket, destPrefix) = parseS3Path(destPath.hasSuffix("/") ? destPath : destPath + "/")
+        let (destBucket, _) = parseS3Path(destPath)
 
         op.transferUnitsProvider = {
             var units: [FileOperation.Unit] = []
             guard let db = destBucket else { return units }
             for item in items {
+                let destPath = plan.directory(for: item.path)
+                let newName = plan.rename(for: item.path)
+                let (_, destPrefix) = parseS3Path(destPath.hasSuffix("/") ? destPath : destPath + "/")
                 let (sb, sk) = parseS3Path(item.path)
                 guard let sb = sb, !sk.isEmpty else { continue }
                 if item.isDirectory || sk.hasSuffix("/") {

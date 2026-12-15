@@ -397,11 +397,11 @@ class SFTPFS: VirtualFS {
     }
 
     func delete(_ path: String) async throws {
-        try await Task.detached(priority: .userInitiated) { [self] in _ = try ssh("rm -rf \"\(path)\"") }.value
+        _ = try await runCheckedCommand("rm -rf -- " + Self.shellQuote(path))
     }
 
     func createDirectory(_ path: String) async throws {
-        try await Task.detached(priority: .userInitiated) { [self] in _ = try ssh("mkdir -p \"\(path)\"") }.value
+        _ = try await runCheckedCommand("mkdir -p -- " + Self.shellQuote(path))
     }
 
     func rename(at path: String, to newName: String) async throws {

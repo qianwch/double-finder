@@ -72,6 +72,16 @@ final class S3FS: VirtualFS {
         try await client.putEmptyObject(bucket: bucket, key: key.hasSuffix("/") ? key : key + "/")
     }
 
+    /// Delete only an empty placeholder, never objects underneath a prefix.
+    func removeEmptyFolderMarker(_ path: String) async throws {
+        let (bucket, key) = parseS3Path(path)
+        guard let bucket, !key.isEmpty else { return }
+        let prefix = key.hasSuffix("/") ? key : key + "/"
+        let (folders, objects) = try await client.listObjects(bucket: bucket, prefix: prefix)
+        guard folders.isEmpty, objects.count == 1, objects[0].key == prefix, objects[0].size == 0 else { return }
+        try await client.deleteObject(bucket: bucket, key: prefix)
+    }
+
     func delete(_ path: String) async throws {
         let (bucket, key) = parseS3Path(path)
         guard let bucket = bucket, !key.isEmpty else {

@@ -24,7 +24,9 @@ struct PluginTransferProvider: TransferProvider {
     }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let isMove: Bool = { if case .within(let m) = mode { return m } else { return false } }()
         let op = FileOperation(type: isMove ? .move : .copy,
                                sources: items.map { $0.path },
@@ -44,7 +46,6 @@ struct PluginTransferProvider: TransferProvider {
             op.indeterminate = true
         }
         let byPath = Dictionary(items.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
-        let newName = items.count == 1 ? renameTo : nil
         let session = drive.session
         let transferMode = mode
 
@@ -52,6 +53,8 @@ struct PluginTransferProvider: TransferProvider {
             guard let op, let item = byPath[path] else { return }
             let report: @Sendable (Int64) -> Void = { op.reportBytes($0) }
             let cancelled: () -> Bool = { op.cancelRequested }
+            let destPath = plan.directory(for: path)
+            let newName = plan.rename(for: path)
             switch transferMode {
             case .download:
                 try await PluginFS.downloadTree(session, path: path, isDirectory: item.isDirectory,

@@ -18,7 +18,7 @@ enum SettingsReset {
         "general": [
             "ViewMode", "LeftViewMode", "RightViewMode",
             "FoldersFirst", "LeftFoldersFirst", "RightFoldersFirst",
-            "ConfirmTrash", "TerminalApp", "EditorApp", "Language", "ADBExecutablePath",
+            TransferConflictMode.defaultsKey, "ConfirmTrash", "TerminalApp", "EditorApp", "Language", "ADBExecutablePath",
         ],
         "appearance": [
             "Appearance", "ColorByType",

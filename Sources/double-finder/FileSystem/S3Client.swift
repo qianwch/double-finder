@@ -146,11 +146,13 @@ final class S3Client {
         guard (200...299).contains(http.statusCode) else {
             throw S3Error(message: "HTTP \(http.statusCode)")
         }
-        let tmp = toLocalPath + ".part"
-        FileManager.default.createFile(atPath: tmp, contents: nil)
-        guard let handle = FileHandle(forWritingAtPath: tmp) else {
-            throw S3Error(message: "Cannot open \(tmp) for writing")
-        }
+        // A sibling named "<file>.part" may be unrelated user data or another
+        // object in this very merge. Only clean up our own staging file.
+        let directory = (toLocalPath as NSString).deletingLastPathComponent
+        let tmp = (directory as NSString).appendingPathComponent(".df-" + UUID().uuidString + ".part")
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0o666)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do {
             var buf = Data(); buf.reserveCapacity(1 << 20)
             for try await byte in stream {
@@ -162,13 +164,11 @@ final class S3Client {
             }
             if !buf.isEmpty { try handle.write(contentsOf: buf); progress?(Int64(buf.count)) }
             try handle.close()
-            if FileManager.default.fileExists(atPath: toLocalPath) {
-                try FileManager.default.removeItem(atPath: toLocalPath)
-            }
-            try FileManager.default.moveItem(atPath: tmp, toPath: toLocalPath)
+            try Task.checkCancellation()
+            guard rename(tmp, toLocalPath) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         } catch {
             try? handle.close()
-            try? FileManager.default.removeItem(atPath: tmp)
+            unlink(tmp)
             throw error
         }
     }

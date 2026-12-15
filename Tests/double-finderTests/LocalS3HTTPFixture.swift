@@ -4,6 +4,7 @@ import Foundation
 final class LocalS3HTTPFixture {
     let root: URL
     let process = Process()
+    private let exited = DispatchSemaphore(value: 0)
     let base: URL
     init() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -15,6 +16,9 @@ final class LocalS3HTTPFixture {
         process.arguments = [script.path, root.path]
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+        // Install before launch: a short-lived server can exit between
+        // terminate() and waitUntilExit() registering its run loop observer.
+        process.terminationHandler = { [exited] _ in exited.signal() }
         try process.run()
         var line = Data()
         while true {
@@ -28,7 +32,10 @@ final class LocalS3HTTPFixture {
         base = URL(string: "http://127.0.0.1:" + String(decoding: line, as: UTF8.self))!
     }
     func stop() {
-        if process.isRunning { process.terminate(); process.waitUntilExit() }
+        if process.isRunning {
+            process.terminate()
+            _ = exited.wait(timeout: .now() + 5)
+        }
         try? FileManager.default.removeItem(at: root)
     }
     deinit { stop() }
@@ -57,7 +64,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url=urllib.parse.urlsplit(self.path); query=urllib.parse.parse_qs(url.query); objects=load()
         if 'list-type' in query:
             prefix=query.get('prefix',[''])[0]
-            items=''.join('<Contents><Key>'+html.escape(k)+'</Key><Size>'+str(len(base64.b64decode(v)))+'</Size><LastModified>2026-01-01T00:00:00Z</LastModified></Contents>' for k,v in objects.items() if k.startswith(prefix))
+            delimiter=query.get('delimiter',[''])[0]
+            prefixes=set()
+            items=''
+            for k,v in objects.items():
+                if not k.startswith(prefix): continue
+                tail=k[len(prefix):]
+                if delimiter and delimiter in tail:
+                    prefixes.add(prefix+tail.split(delimiter,1)[0]+delimiter)
+                else:
+                    items+='<Contents><Key>'+html.escape(k)+'</Key><Size>'+str(len(base64.b64decode(v)))+'</Size><LastModified>2026-01-01T00:00:00Z</LastModified></Contents>'
+            items+=''.join('<CommonPrefixes><Prefix>'+html.escape(p)+'</Prefix></CommonPrefixes>' for p in sorted(prefixes))
             self.send(200,('<ListBucketResult><IsTruncated>false</IsTruncated>'+items+'</ListBucketResult>').encode())
         else:
             key=urllib.parse.unquote(url.path).split('/',2)[-1]

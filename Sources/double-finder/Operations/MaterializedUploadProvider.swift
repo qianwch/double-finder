@@ -8,7 +8,9 @@ struct MaterializedUploadProvider: TransferProvider {
     @MainActor var verb: String { tr("Upload") }
 
     @MainActor
-    func makeOperation(items: [FileItem], destPath: String, renameTo: String?) -> FileOperation {
+    func makeOperation(_ plan: TransferPlan) -> FileOperation {
+        let items = plan.items
+        let destPath = plan.destination
         let op = FileOperation(type: .copy, sources: items.map(\.path), destination: destPath)
         op.customTitle = tr("Uploading")
         op.indeterminate = true
@@ -19,7 +21,7 @@ struct MaterializedUploadProvider: TransferProvider {
             do {
                 try Task.checkCancellation()
                 guard !op.cancelRequested else { throw CancellationError() }
-                let name = items.count == 1 ? (renameTo ?? item.name) : item.name
+                let name = plan.rename(for: path) ?? item.name
                 try FileContentTransfer.validateLeaf(name)
                 try await FileContentTransfer.checkMaterializedExport(at: path, from: srcFS, to: temp,
                                                                       isDirectory: item.isDirectory)
@@ -28,7 +30,7 @@ struct MaterializedUploadProvider: TransferProvider {
                 guard !op.cancelRequested else { throw CancellationError() }
                 try await destFS.importItem(
                     from: temp.appendingPathComponent((path as NSString).lastPathComponent),
-                    toPath: (destPath as NSString).appendingPathComponent(name), progress: { _ in })
+                    toPath: (plan.directory(for: path) as NSString).appendingPathComponent(name), progress: { _ in })
             } catch {
                 await Task.detached { try? FileManager.default.removeItem(at: temp) }.value
                 throw error

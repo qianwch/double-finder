@@ -54,12 +54,19 @@ final class QueueToolbarController: NSObject {
         p.show(relativeTo: compactView.bounds, of: compactView, preferredEdge: .maxY)
     }
 
+    private weak var lastPhase: FileOperation?
+
     @MainActor
     private func update() {
-        guard let op = queue.current else {
+        guard let job = queue.current else {
             compactView.isHidden = true
             popover?.performClose(nil)
             return
+        }
+        let op = job.activePhase ?? job
+        if op !== lastPhase {
+            resetSpeedSampler()
+            lastPhase = op
         }
         compactView.isHidden = false
 
