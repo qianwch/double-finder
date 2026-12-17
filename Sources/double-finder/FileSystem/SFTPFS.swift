@@ -24,6 +24,7 @@ struct SFTPConnection: Equatable {
 /// absolute paths (the connection is held separately by PanelState.sftp).
 class SFTPFS: VirtualFS {
     let connection: SFTPConnection
+    private let listingTransport = SSHListingTransport()
     private(set) var currentPath: String
 
     init(connection: SFTPConnection) {
@@ -57,10 +58,16 @@ class SFTPFS: VirtualFS {
     /// message). Used by operations that must report failure (server-side cp/mv)
     /// rather than fire-and-forget.
     @discardableResult
-    func sshChecked(_ command: String, cancellation: SSHProcessBox? = nil) throws -> String {
+    func sshChecked(_ command: String, cancellation: SSHProcessBox? = nil, listing: Bool = false) throws -> String {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        proc.arguments = sshArgs(command)
+        let args = sshArgs(command)
+        let channel = listing ? listingTransport.channel(for: args) : nil
+        let reusingMaster = channel?.hasSocket == true
+        // Other concurrent directory reads can still be using a retired channel.
+        defer { withExtendedLifetime(channel) {} }
+        proc.arguments = (channel?.options ?? []) + args
+        proc.standardInput = FileHandle.nullDevice
         let out = Pipe(), err = Pipe()
         proc.standardOutput = out
         proc.standardError = err
@@ -69,9 +76,14 @@ class SFTPFS: VirtualFS {
         let errData = err.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
-            let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if proc.terminationStatus == 255, let channel { listingTransport.retire(channel) }
+            let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            // With a multiplexed session the detached master can receive the
+            // diagnostic, leaving the client with status 255 and empty stderr.
+            let fallback = reusingMaster && proc.terminationStatus == 255
+                ? "SSH control connection closed" : "Remote command failed"
             throw NSError(domain: "SFTPFS", code: Int(proc.terminationStatus),
-                          userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "Remote command failed" : msg])
+                          userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? fallback : msg])
         }
         return String(data: data, encoding: .utf8) ?? ""
     }
@@ -191,30 +203,51 @@ class SFTPFS: VirtualFS {
         }.value
     }
 
-    func listDirectory(_ path: String) async throws -> [FileItem] {
-        return try await Task.detached(priority: .userInitiated) { [self] in
-            // Use the *checked* ssh: a failed connection (host down, auth/key rejected,
-            // unresolvable host) or an unlistable path must throw — carrying stderr as the
-            // message — instead of returning empty stdout, which would silently show an
-            // empty directory and hide the real failure.
-            let command = Self.directoryListingCommand(path)
-            let output: String
-            do {
-                output = try sshChecked(command)
-            } catch {
-                let failure = error as NSError
-                let message = failure.localizedDescription.lowercased()
-                let transportErrors = ["connection closed", "connection reset", "broken pipe",
-                                       "connection timed out", "operation timed out", "connection refused",
-                                       "no route to host", "network is unreachable", "mux_client_request_session:"]
-                guard failure.domain == "SFTPFS", failure.code == 255,
-                      transportErrors.contains(where: { message.contains($0) }) else { throw error }
-                // Each invocation starts a fresh ssh (including ProxyCommand).
-                // Replay only this read, once; writes may already have committed.
-                output = try sshChecked(command)
+    /// A jump host may report its real error before the outer SSH client
+    /// reports only "Connection closed by UNKNOWN port 65535".
+    private static func listingRetryDelay(_ error: Error, failures: Int) -> UInt64? {
+        let failure = error as NSError
+        guard failure.domain == "SFTPFS", failure.code == 255 else { return nil }
+        let message = failure.localizedDescription.lowercased()
+        let permanent = ["permission denied", "authentication failed", "too many authentication failures",
+                         "could not resolve hostname", "host key verification failed",
+                         "remote host identification has changed", "bad configuration option",
+                         "no such file or directory", "administratively prohibited"]
+        guard !permanent.contains(where: message.contains) else { return nil }
+        let interrupted = ["connection closed", "connection reset", "broken pipe",
+                           "mux_client_request_session:", "mux_client_read_packet:",
+                           "control master terminated unexpectedly", "closed by remote host",
+                           "kex_exchange_identification: read:", "stdio forwarding failed"]
+        if interrupted.contains(where: message.contains) {
+            switch failures {
+            case 1: return 300_000_000
+            case 2: return 1_000_000_000
+            default: return nil
             }
-            return Self.parseDirectoryListing(output, remotePath: path)
-        }.value
+        }
+        // Do not stack three long connection timeouts on a dead host.
+        let unavailable = ["connection timed out", "operation timed out", "connection refused",
+                           "no route to host", "network is unreachable"]
+        return failures == 1 && unavailable.contains(where: message.contains) ? 300_000_000 : nil
+    }
+
+    func listDirectory(_ path: String) async throws -> [FileItem] {
+        let command = Self.directoryListingCommand(path)
+        var failures = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let output = try await SSHProcessBox.run { box in
+                    try self.sshChecked(command, cancellation: box, listing: true)
+                }
+                return Self.parseDirectoryListing(output, remotePath: path)
+            } catch {
+                failures += 1
+                guard let delay = Self.listingRetryDelay(error, failures: failures) else { throw error }
+                // Only replay this read. A write may already have committed.
+                try await Task.sleep(nanoseconds: delay)
+            }
+        }
     }
 
     /// Keep link metadata from ls, but resolve directory links with the shell's
@@ -457,5 +490,87 @@ final class SSHProcessBox: @unchecked Sendable {
         let process = self.process
         lock.unlock()
         if let process = process, process.isRunning { process.terminate() }
+    }
+}
+
+/// One browser, one immutable SSH endpoint. Ask OpenSSH to resolve Include,
+/// Match, ProxyJump and ProxyCommand; never parse or rewrite the user's files.
+final class SSHListingTransport {
+    private let lock = NSLock()
+    private var shouldShare: Bool?
+    private var current: Channel?
+
+    func channel(for arguments: [String]) -> Channel? {
+        lock.lock()
+        defer { lock.unlock() }
+        if shouldShare == nil { shouldShare = Self.needsChannel(arguments) }
+        guard shouldShare == true else { return nil }
+        if current == nil { current = Channel() }
+        return current
+    }
+
+    func retire(_ channel: Channel) {
+        lock.lock()
+        defer { lock.unlock() }
+        if current === channel { current = nil }
+    }
+
+    private static func needsChannel(_ arguments: [String]) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        proc.arguments = ["-G"] + arguments
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        do { try proc.run() } catch { return false }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return false }
+        var proxy = false
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            // If a master is already configured, its ownership stays with the user.
+            if line.hasPrefix("controlpath ") { return false }
+            if line.hasPrefix("proxycommand ") || line.hasPrefix("proxyjump ") { proxy = true }
+        }
+        return proxy
+    }
+
+    final class Channel {
+        private let path: String
+
+        init?() {
+            let folder = FileManager.default.temporaryDirectory
+            var info = stat()
+            // OpenSSH needs room for its temporary suffix in sockaddr_un.sun_path.
+            // Fall back to normal SSH if the system temp folder is unsuitable.
+            let socket = folder.appendingPathComponent("df-" + UUID().uuidString.prefix(18)).path
+            guard stat(folder.path, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o022 == 0,
+                  socket.utf8.count <= 84, !socket.contains("%") else { return nil }
+            path = socket
+        }
+
+        var hasSocket: Bool { FileManager.default.fileExists(atPath: path) }
+
+        var options: [String] {
+            ["-S", path, "-o", "ControlMaster=auto", "-o", "ControlPersist=60",
+             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"]
+        }
+
+        deinit {
+            let socket = path
+            DispatchQueue.global(qos: .utility).async {
+                // -O exit talks only to our private control socket. No network
+                // login, user config or shell invocation is involved.
+                guard FileManager.default.fileExists(atPath: socket) else { return }
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+                proc.arguments = ["-F", "/dev/null", "-S", socket, "-O", "exit", "localhost"]
+                proc.standardInput = FileHandle.nullDevice
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                try? proc.run()
+            }
+        }
     }
 }

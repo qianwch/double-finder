@@ -108,10 +108,20 @@ class PanelState: ObservableObject {
     var remote: RemoteSession? {
         didSet {
             if pendingS3Registration?.id != remote?.id { pendingS3Registration = nil }
+            if oldValue?.sftpConnection != remote?.sftpConnection {
+                sftpLoad?.cancel()
+                sftpBrowser = nil
+                listedSFTP = nil
+            }
         }
     }
     /// S3 becomes a drive only after its first directory request succeeds.
     private var pendingS3Registration: RemoteSession?
+
+    // The browser owns only this panel's directory-reading SSH connection.
+    private var sftpBrowser: SFTPFS?
+    private var sftpLoad: Task<Void, Never>?
+    private var listedSFTP: (path: String, history: [String], index: Int)?
 
     /// Backend-specific views of `remote` (nil unless that backend is active).
     var sftp: SFTPConnection? { remote?.sftpConnection }
@@ -292,7 +302,11 @@ class PanelState: ObservableObject {
         case .android(let device, _)?: return AndroidFS(device: device, currentPath: currentPath)
         case .adb(let s)?: return ADBFS(session: s, currentPath: currentPath)
         case .plugin(let drive)?: return PluginFS(drive: drive, currentPath: currentPath)
-        case .sftp(let conn)?: return SFTPFS(connection: conn)
+        case .sftp(let conn)?:
+            if let sftpBrowser { return sftpBrowser }
+            let browser = SFTPFS(connection: conn)
+            sftpBrowser = browser
+            return browser
         case .s3(let conn, let secret)?: return S3FS(client: conn.makeClient(secret: secret), currentPath: currentPath)
         case nil: break
         }
@@ -390,6 +404,17 @@ class PanelState: ObservableObject {
     /// happened mid-session (a single folder failed), stay connected and step back to the
     /// previous directory, whose cached listing is still valid (we never overwrote it).
     private func recoverFromRemoteLoadFailure() {
+        // A refresh and a Back navigation can both land at history index zero.
+        // Only the first listing failure should eject an SFTP session.
+        if sftp != nil, let previous = listedSFTP {
+            let refreshing = currentPath == previous.path
+            history = previous.history
+            historyIndex = previous.index
+            currentPath = previous.path
+            if refreshing { rebuildPreservingState() }
+            else { rebuildItems(selectedNames: [], cursorName: cursorMemory[previous.path], sizes: [:]) }
+            return
+        }
         if pendingS3Registration != nil || historyIndex <= 0 {
             // Unverified S3 never entered the store; preserve any same-ID session
             // already validated by another panel. Other initial failures eject.
@@ -409,7 +434,6 @@ class PanelState: ObservableObject {
         historyIndex = history.count - 1
         currentPath = history[historyIndex]
         rebuildItems(selectedNames: [], cursorName: nil, sizes: [:])
-        watcher.watch(currentPath)
     }
 
     /// Enters a remote session and lists (S3 registers only after success)
@@ -430,6 +454,7 @@ class PanelState: ObservableObject {
             effective = registered
         }
         rememberLocalReturn()
+        listedSFTP = nil
         remoteArchive = nil; remoteArchiveReturn = nil; searchResults = nil
         remote = effective
         if case .s3 = effective { pendingS3Registration = effective }
@@ -576,8 +601,11 @@ class PanelState: ObservableObject {
     func loadDirectory(preserveSelection: Bool = false) {
         loadGeneration &+= 1
         let generation = loadGeneration
+        sftpLoad?.cancel()
+        sftpLoad = nil
         let sourceFS = fs
         let local = !isRemote
+        if !local { watcher.stop() }
         // Navigating to a new directory drops any in-place expansion; a refresh
         // (preserveSelection) keeps it.
         if !preserveSelection { clearExpansion() }
@@ -602,7 +630,7 @@ class PanelState: ObservableObject {
         let searchMeta = searchRemoteMeta
         let searchArchiveMetaSnapshot = searchArchiveMeta
         let showHiddenSnapshot = showHidden
-        Task {
+        let load = Task {
             do {
                 var loaded: [FileItem]
                 if let sp = searchPaths {
@@ -623,7 +651,7 @@ class PanelState: ObservableObject {
                     loaded = try await sourceFS.listDirectory(path)
                     if !showHidden { loaded = loaded.filter { !$0.isHidden } }
                 }
-                guard generation == loadGeneration else { return }
+                guard !Task.isCancelled, generation == loadGeneration else { return }
                 let pathKey = await Task.detached(priority: .utility) {
                     local ? Self.memoryKey(path) : path
                 }.value
@@ -633,6 +661,7 @@ class PanelState: ObservableObject {
                 var reloadedChildren: [String: [FileItem]] = [:]
                 if preserveSelection && !self.expandedPaths.isEmpty {
                     for p in self.expandedPaths {
+                        guard !Task.isCancelled, generation == self.loadGeneration else { return }
                         if var kids = try? await sourceFS.listDirectory(p) {
                             if !self.showHidden { kids = kids.filter { !$0.isHidden } }
                             reloadedChildren[p] = kids
@@ -641,10 +670,13 @@ class PanelState: ObservableObject {
                 }
                 let childPaths = Array(reloadedChildren.keys)
                 let sortedGroups = await sortGroupsForDisplay([loaded] + childPaths.map { reloadedChildren[$0]! })
-                guard generation == self.loadGeneration else { return }
+                guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 if let session = self.pendingS3Registration {
                     self.pendingS3Registration = nil
                     RemoteSessionStore.shared.register(session)
+                }
+                if self.sftp != nil {
+                    self.listedSFTP = searchPaths == nil ? (path, self.history, self.historyIndex) : nil
                 }
                 self.memoryKeys[path] = pathKey
                 self.allLoadedItems = sortedGroups[0]   // full list cache (sorted, no "..", no text filter)
@@ -661,20 +693,20 @@ class PanelState: ObservableObject {
                     self.pendingScrollToCursor = true
                 }
                 self.rebuildItems(selectedNames: prevSelectedNames, cursorName: cursorName, sizes: prevSizes)
-                self.watcher.watch(path)
+                if local { self.watcher.watch(path) }
                 self.rememberVolumePath(path)
                 // A load also means "something may have changed on disk"
                 // (navigation, F5 refresh, post-copy/delete refresh, watcher).
                 self.refreshDiskSpace()
             } catch let enc as ArchiveEncryptedError {
-                guard generation == loadGeneration else { return }
                 await MainActor.run {
+                    guard !Task.isCancelled, generation == self.loadGeneration else { return }
                     self.isLoading = false
                     self.onNeedsPassword?(enc.archivePath)   // prompt; keeps current view until answered
                 }
             } catch {
-                guard generation == loadGeneration else { return }
                 await MainActor.run {
+                    guard !Task.isCancelled, generation == self.loadGeneration else { return }
                     self.isLoading = false
                     let remote = self.isRemote
                     if remote {
@@ -697,6 +729,7 @@ class PanelState: ObservableObject {
                 }
             }
         }
+        if sourceFS is SFTPFS { sftpLoad = load }
     }
 
     /// Cached full directory listing (sorted, hidden-filtered), before the text
@@ -883,7 +916,8 @@ class PanelState: ObservableObject {
 
     private lazy var watcher = DirectoryWatcher { [weak self] in
         MainActor.assumeIsolated {
-            self?.loadDirectory(preserveSelection: true)
+            guard let self, !self.isRemote else { return }
+            self.loadDirectory(preserveSelection: true)
         }
     }
 
