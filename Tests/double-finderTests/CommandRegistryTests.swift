@@ -1,9 +1,34 @@
+import AppKit
 import XCTest
 @testable import double_finder
 
 /// One command list for toolbar, Settings ▸ Toolbar and the shortcut editor.
 @MainActor
 final class CommandRegistryTests: XCTestCase {
+
+    func testMenuSymbolsRemainVisibleAfterRebuildingMenus() throws {
+        let app = NSApplication.shared
+        let previous = (app.mainMenu, app.windowsMenu, app.helpMenu)
+        defer { (app.mainMenu, app.windowsMenu, app.helpMenu) = previous }
+
+        let delegate = AppDelegate()
+        delegate.rebuildMenus()
+        let main = try XCTUnwrap(app.mainMenu)
+        let file = try XCTUnwrap(main.item(withTitle: tr("File"))?.submenu)
+        let tools = try XCTUnwrap(file.item(withTitle: tr("Tools"))?.submenu)
+        let favorites = try XCTUnwrap(main.item(withTitle: tr("Favorites"))?.submenu)
+        delegate.menuNeedsUpdate(favorites)
+
+        for (menu, title) in [(file, "New Folder"), (file, "Tools"), (tools, "Split File…"),
+                              (favorites, "Add Current Folder")] {
+            let item = try XCTUnwrap(menu.item(withTitle: tr(title)), title)
+            XCTAssertTrue(item.image?.isTemplate == true, title)
+            if #available(macOS 27.0, *) {
+                // The release SDK may predate NSMenuItem.ImageVisibility.visible (1).
+                XCTAssertEqual(item.value(forKey: "preferredImageVisibility") as? Int, 1, title)
+            }
+        }
+    }
 
     func testToolbarCommandsCarryCompleteMetadata() {
         for cmd in AppCommand.toolbarCommands {

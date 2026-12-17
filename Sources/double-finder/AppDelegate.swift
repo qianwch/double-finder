@@ -135,15 +135,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let it = NSMenuItem(title: tr(title), action: action, keyEquivalent: key)
         if !key.isEmpty { it.keyEquivalentModifierMask = mods }
         if let cmd = cmd { applyDefaultKeyState(it, cmd) }
-        if let symbol = symbol ?? cmd?.symbol { it.image = menuImage(symbol) }
+        if let symbol = symbol ?? cmd?.symbol { setMenuImage(symbol, on: it) }
         return it
     }
 
     /// Template symbols use the menu's own tint for normal, disabled and selected rows.
-    @MainActor private func menuImage(_ symbol: String) -> NSImage? {
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        image?.isTemplate = true
-        return image
+    @MainActor private func setMenuImage(_ symbol: String, on item: NSMenuItem, fallback: String? = nil) {
+        func image(_ name: String) -> NSImage? {
+            NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        }
+        guard let icon = image(symbol) ?? fallback.flatMap(image) else { return }
+        icon.isTemplate = true
+        item.image = icon
+        if #available(macOS 27.0, *) {
+            // AppKit hides symbols by default. Use KVC for NSMenuItem.ImageVisibility.visible
+            // so builds linked against the macOS 26 SDK can also request it at runtime.
+            item.setValue(1, forKey: "preferredImageVisibility")
+        }
     }
 
     private func fkey(_ n: Int) -> String {
@@ -370,7 +378,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let installed = mainVC()?.installedTerminals() ?? ["Terminal"]
             for name in installed {
                 let item = NSMenuItem(title: name, action: #selector(menuSetTerminalApp(_:)), keyEquivalent: "")
-                item.image = menuImage("terminal")
+                setMenuImage("terminal", on: item)
                 item.target = self
                 item.representedObject = name
                 item.state = (name == current) ? .on : .off
@@ -379,7 +387,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if AppSettings.isAppPath(current) {   // hand-picked app: list it by name, checked
                 let item = NSMenuItem(title: AppSettings.appDisplayName(current),
                                       action: #selector(menuSetTerminalApp(_:)), keyEquivalent: "")
-                item.image = menuImage("terminal")
+                setMenuImage("terminal", on: item)
                 item.target = self
                 item.representedObject = current
                 item.state = .on
@@ -411,7 +419,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func favItem(_ fav: FavoriteItem) -> NSMenuItem {
             let item = NSMenuItem(title: fav.displayName,
                                   action: #selector(menuGoFavorite(_:)), keyEquivalent: "")
-            item.image = menuImage("folder")
+            setMenuImage("folder", on: item)
             item.toolTip = fav.path
             item.representedObject = fav.path
             item.target = self
@@ -420,7 +428,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for fav in top { menu.addItem(favItem(fav)) }
         for (groupName, members) in groups {
             let groupItem = NSMenuItem(title: groupName, action: nil, keyEquivalent: "")
-            groupItem.image = menuImage("folder.fill")
+            setMenuImage("folder.fill", on: groupItem)
             let sub = NSMenu(title: groupName)
             for fav in members { sub.addItem(favItem(fav)) }
             groupItem.submenu = sub
@@ -452,7 +460,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let it = NSMenuItem(title: tr("Open %@", reg.extensionObject.displayName),
                                 action: #selector(menuOpenPluginDrive(_:)), keyEquivalent: "")
             it.target = self
-            it.image = menuImage(reg.extensionObject.symbolName) ?? menuImage("externaldrive")
+            setMenuImage(reg.extensionObject.symbolName, on: it, fallback: "externaldrive")
             it.representedObject = reg.driveID
             menu.addItem(it)
         }
@@ -460,7 +468,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for reg in manager.commands {
             let it = NSMenuItem(title: reg.extensionObject.title,
                                 action: #selector(menuRunPluginCommand(_:)), keyEquivalent: "")
-            it.image = menuImage(reg.extensionObject.symbolName) ?? menuImage("puzzlepiece.extension")
+            setMenuImage(reg.extensionObject.symbolName, on: it, fallback: "puzzlepiece.extension")
             it.target = self
             it.representedObject = reg.id
             menu.addItem(it)
