@@ -3207,12 +3207,12 @@ class MainViewController: NSViewController {
     }
 
     // MARK: - Favorites
-    func navigateActive(to path: String) {
-        appState.activePanelState.navigateLocal(to: path)
+    func openFavorite(_ favorite: FavoriteItem) {
+        appState.activePanelState.openFavorite(favorite)
     }
 
     func addCurrentFolderToFavorites() {
-        Favorites.add(appState.activePanelState.currentPath)
+        appState.activePanelState.addFavorite()
     }
 
     @objc func organizeFavorites_menu() {
@@ -3472,7 +3472,7 @@ class MainViewController: NSViewController {
     }
 
     func removeCurrentFolderFromFavorites() {
-        Favorites.remove(appState.activePanelState.currentPath)
+        appState.activePanelState.removeCurrentFavorite()
     }
 
     /// Runs `op` with a modal ProgressSheet. `parentWindow` lets a caller attach
@@ -3876,7 +3876,7 @@ extension MainViewController {
     }
     @objc func ctxAddItemToFavorites() {
         if let item = activePanelVC.selectedOrCurrent.first, item.isDirectory {
-            Favorites.add(item.path)
+            activePanelVC.panelState.addFavorite(at: item.path)
         }
     }
     @objc func ctxAddCurrentToFavorites() { addCurrentFolderToFavorites() }
@@ -4078,7 +4078,7 @@ extension MainViewController: PanelViewControllerDelegate {
             add(tr("Calculate Size"), #selector(ctxCalculateSize))
             add(tr("Copy Path"), #selector(actionCopyPath_menu), key: "c", mask: [.command, .shift])
             add(tr("Open in Terminal"), #selector(actionOpenTerminal))
-            if targets.count == 1 && targets[0].isDirectory {
+            if targets.count == 1 && targets[0].isDirectory && vc.panelState.canFavoriteFolder {
                 add(tr("Add to Favorites"), #selector(ctxAddItemToFavorites))
             }
             // System Services (Finder-style): stash the selection's local file URLs
@@ -4101,7 +4101,9 @@ extension MainViewController: PanelViewControllerDelegate {
             add(tr("Open in Terminal"), #selector(actionOpenTerminal))
             menu.addItem(.separator())
             add(tr("New Folder…"), #selector(actionNewDirectory_menu))
-            add(tr("Add Current Folder to Favorites"), #selector(ctxAddCurrentToFavorites))
+            if vc.panelState.canFavoriteFolder {
+                add(tr("Add Current Folder to Favorites"), #selector(ctxAddCurrentToFavorites))
+            }
             add(tr("Show Hidden Files"), #selector(actionToggleHidden_menu))
             menu.addItem(.separator())
             add(tr("Refresh"), #selector(actionRefresh_menu))

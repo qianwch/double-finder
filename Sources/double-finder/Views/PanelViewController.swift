@@ -759,64 +759,40 @@ class PanelViewController: NSViewController {
     // MARK: - Favorites button
     @objc private func showFavoritesMenu() {
         panelDelegate?.panelViewControllerWantsActivation(self)
+        // Drop the menu just below the button (button is non-flipped: y=0 is its bottom).
+        makeFavoritesMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: -2), in: favoritesButton)
+    }
+
+    func makeFavoritesMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
 
         let add = NSMenuItem(title: tr("Add Current Folder"), action: #selector(favAddCurrent), keyEquivalent: "")
         add.target = self
+        add.isEnabled = panelState.canFavoriteFolder
         menu.addItem(add)
         let organize = NSMenuItem(title: tr("Organize Favorites…"), action: #selector(favOrganize), keyEquivalent: "")
         organize.target = self
         menu.addItem(organize)
 
-        let (top, groups) = Favorites.grouped()
-        if !top.isEmpty || !groups.isEmpty {
-            menu.addItem(.separator())
-            func favItem(_ fav: FavoriteItem) -> NSMenuItem {
-                let item = NSMenuItem(title: fav.displayName,
-                                      action: #selector(favGoTo(_:)), keyEquivalent: "")
-                item.toolTip = fav.path
-                item.representedObject = fav.path
-                item.target = self
-                if fav.path == panelState.currentPath { item.state = .on }
-                menu.addItem(item)
-                return item
-            }
-            for fav in top { _ = favItem(fav) }
-            for (groupName, members) in groups {
-                let groupItem = NSMenuItem(title: groupName, action: nil, keyEquivalent: "")
-                let sub = NSMenu(title: groupName)
-                for fav in members {
-                    let item = NSMenuItem(title: fav.displayName,
-                                          action: #selector(favGoTo(_:)), keyEquivalent: "")
-                    item.toolTip = fav.path
-                    item.representedObject = fav.path
-                    item.target = self
-                    if fav.path == panelState.currentPath { item.state = .on }
-                    sub.addItem(item)
-                }
-                groupItem.submenu = sub
-                menu.addItem(groupItem)
-            }
-        }
-        if Favorites.contains(panelState.currentPath) {
+        if menu.appendFavoriteFolders(for: panelState, target: self, action: #selector(favGoTo(_:))) {
             menu.addItem(.separator())
             let remove = NSMenuItem(title: tr("Remove Current Folder"), action: #selector(favRemoveCurrent), keyEquivalent: "")
             remove.target = self
             menu.addItem(remove)
         }
 
-        // Drop the menu just below the button (button is non-flipped: y=0 is its bottom).
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -2), in: favoritesButton)
+        return menu
     }
 
-    @objc private func favAddCurrent() { Favorites.add(panelState.currentPath) }
-    @objc private func favRemoveCurrent() { Favorites.remove(panelState.currentPath) }
+    @objc private func favAddCurrent() { panelState.addFavorite() }
+    @objc private func favRemoveCurrent() { panelState.removeCurrentFavorite() }
     @objc private func favOrganize() {
         NSApp.sendAction(#selector(MainViewController.organizeFavorites_menu), to: nil, from: self)
     }
     @objc private func favGoTo(_ sender: NSMenuItem) {
-        guard let path = sender.representedObject as? String else { return }
-        panelState.navigateLocal(to: path)
+        guard let favorite = sender.representedObject as? FavoriteItem else { return }
+        panelState.openFavorite(favorite)
     }
 
     // MARK: - Drive list (mounted volumes)
@@ -1283,6 +1259,42 @@ extension PanelViewController: NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         panelDelegate?.panelViewControllerDidCloseContextMenu(self)
+    }
+}
+
+extension NSMenu {
+    /// Both Favorites menus carry the full destination, including in submenus.
+    /// Return whether the current folder is present so removal uses the same match.
+    @MainActor
+    func appendFavoriteFolders(for panel: PanelState?, target: AnyObject, action: Selector,
+                               setImage: ((String, NSMenuItem) -> Void)? = nil) -> Bool {
+        let (top, groups) = Favorites.grouped()
+        guard !top.isEmpty || !groups.isEmpty else { return false }
+        addItem(.separator())
+        let current = panel?.currentFolderReference
+        var includesCurrent = false
+        func row(_ favorite: FavoriteItem) -> NSMenuItem {
+            let item = NSMenuItem(title: favorite.menuTitle, action: action, keyEquivalent: "")
+            item.target = target
+            item.toolTip = favorite.displayPath
+            item.representedObject = favorite
+            setImage?("folder", item)
+            if favorite.reference == current {
+                item.state = .on
+                includesCurrent = true
+            }
+            return item
+        }
+        for favorite in top { addItem(row(favorite)) }
+        for (name, members) in groups {
+            let group = NSMenuItem(title: name, action: nil, keyEquivalent: "")
+            setImage?("folder.fill", group)
+            let submenu = NSMenu(title: name)
+            for favorite in members { submenu.addItem(row(favorite)) }
+            group.submenu = submenu
+            addItem(group)
+        }
+        return includesCurrent
     }
 }
 

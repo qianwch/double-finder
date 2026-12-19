@@ -151,9 +151,9 @@ final class FavoritesSettingsView: NSView, NSTextFieldDelegate {
         panel.title = tr("Choose Folder to Add")
         panel.begin { [weak self] response in
             guard let self = self, response == .OK, let url = panel.url else { return }
-            let path = url.path
-            if !self.items.contains(where: { $0.path == path }) {
-                self.items.append(FavoriteItem(path: path))
+            let favorite = FavoriteItem(path: url.path)
+            if !self.items.contains(where: { $0.reference == favorite.reference }) {
+                self.items.append(favorite)
                 self.reselect(self.items.count - 1)
                 self.applyLive()
             }
@@ -204,7 +204,8 @@ extension FavoritesSettingsView: NSTableViewDataSource, NSTableViewDelegate {
                 tf.lineBreakMode = .byTruncatingMiddle
                 return tf
             }()
-            cell.stringValue = item.path
+            cell.stringValue = item.displayPath
+            cell.toolTip = item.displayPath
             return cell
         }
 

@@ -405,35 +405,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard menu === favoritesMenu else { return }
         menu.removeAllItems()
+        menu.autoenablesItems = false
+        let panel = appState?.activePanelState
 
         let addItem = item("Add Current Folder", #selector(menuAddFavorite), "b", symbol: "star")
         addItem.target = self
+        addItem.isEnabled = panel?.canFavoriteFolder == true
         menu.addItem(addItem)
         let organizeItem = item("Organize Favorites…", #selector(menuOrganizeFavorites), symbol: "star.circle")
         organizeItem.target = self
         menu.addItem(organizeItem)
 
-        let (top, groups) = Favorites.grouped()
-        guard !top.isEmpty || !groups.isEmpty else { return }
-        menu.addItem(.separator())
-        func favItem(_ fav: FavoriteItem) -> NSMenuItem {
-            let item = NSMenuItem(title: fav.displayName,
-                                  action: #selector(menuGoFavorite(_:)), keyEquivalent: "")
-            setMenuImage("folder", on: item)
-            item.toolTip = fav.path
-            item.representedObject = fav.path
-            item.target = self
-            return item
+        let includesCurrent = menu.appendFavoriteFolders(for: panel, target: self, action: #selector(menuGoFavorite(_:))) {
+            self.setMenuImage($0, on: $1)
         }
-        for fav in top { menu.addItem(favItem(fav)) }
-        for (groupName, members) in groups {
-            let groupItem = NSMenuItem(title: groupName, action: nil, keyEquivalent: "")
-            setMenuImage("folder.fill", on: groupItem)
-            let sub = NSMenu(title: groupName)
-            for fav in members { sub.addItem(favItem(fav)) }
-            groupItem.submenu = sub
-            menu.addItem(groupItem)
-        }
+        guard includesCurrent else { return }
         menu.addItem(.separator())
         let removeItem = item("Remove Current Folder", #selector(menuRemoveFavorite), symbol: "star.slash")
         removeItem.target = self
@@ -444,8 +430,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func menuRemoveFavorite() { mainVC()?.removeCurrentFolderFromFavorites() }
     @objc private func menuOrganizeFavorites() { mainVC()?.perform(#selector(MainViewController.organizeFavorites_menu)) }
     @objc private func menuGoFavorite(_ sender: NSMenuItem) {
-        guard let path = sender.representedObject as? String else { return }
-        mainVC()?.navigateActive(to: path)
+        guard let favorite = sender.representedObject as? FavoriteItem else { return }
+        mainVC()?.openFavorite(favorite)
     }
 
     @objc private func menuNewDirectory() {

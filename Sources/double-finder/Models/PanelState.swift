@@ -489,7 +489,7 @@ class PanelState: ObservableObject {
         navigate(to: path)
     }
 
-    /// Navigate to a *local* location (Favorites, directory-tree sidebar). If a
+    /// Navigate to a *local* location (local favorites, directory-tree sidebar). If a
     /// remote session is active, leave it first — otherwise the local path would
     /// be listed against the remote host and come back empty.
     func navigateLocal(to path: String) {
@@ -498,6 +498,42 @@ class PanelState: ObservableObject {
         } else {
             navigate(to: path)
         }
+    }
+
+    /// Remote archives have either a virtual path or a temporary local copy.
+    /// Neither can be restored as an ordinary directory.
+    var canFavoriteFolder: Bool {
+        if isRemote { return sftp != nil }
+        guard let archive = downloadedArchiveReturn?.tempArchive else { return true }
+        return currentPath != archive && !currentPath.hasPrefix(archive + "/")
+    }
+
+    var currentFolderReference: FileReference? {
+        guard canFavoriteFolder else { return nil }
+        return FileReference(endpointID: fileEndpointID, path: currentPath)
+    }
+
+    func addFavorite(at path: String? = nil) {
+        guard canFavoriteFolder else { return }
+        Favorites.add(path ?? currentPath, sftp: sftp)
+    }
+
+    func removeCurrentFavorite() {
+        guard canFavoriteFolder else { return }
+        Favorites.remove(currentPath, sftp: sftp)
+    }
+
+    func openFavorite(_ favorite: FavoriteItem) {
+        guard let saved = favorite.sftp else {
+            navigateLocal(to: favorite.path)
+            return
+        }
+        if sftp?.sameHost(as: saved) == true {
+            navigate(to: favorite.path) // retain history and the current SSH transport
+            return
+        }
+        let live = RemoteSessionStore.shared.session(withID: RemoteSession.sftp(saved).id)
+        connectSFTP(live?.sftpConnection ?? saved, initialPath: favorite.path)
     }
 
     /// Points this panel at `path` within the *same* backend `source` is using.
