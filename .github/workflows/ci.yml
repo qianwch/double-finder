@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: vendor/mtp
-          key: mtp-${{ matrix.arch }}-${{ hashFiles('Tools/build-mtp-libs.sh') }}
+          key: mtp-${{ matrix.arch }}-${{ hashFiles('Tools/build-mtp-libs.sh', 'Tools/mtp-claim.patch') }}
       - name: Build libmtp + libusb
         run: Tools/build-mtp-libs.sh
 
@@ -74,7 +74,7 @@ jobs:
         run: swift build
 
       - name: Test
-        run: swift test
+        run: DF_TEST_VENDOR_MTP=1 swift test
 
   # Package one .dmg per architecture. package_app.sh follows `uname -m`, so
   # each runner produces its own native build — they are NOT universal, because
@@ -108,7 +108,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: vendor/mtp
-          key: mtp-${{ matrix.arch }}-${{ hashFiles('Tools/build-mtp-libs.sh') }}
+          key: mtp-${{ matrix.arch }}-${{ hashFiles('Tools/build-mtp-libs.sh', 'Tools/mtp-claim.patch') }}
       - name: Build libmtp + libusb
         run: Tools/build-mtp-libs.sh
 
@@ -176,6 +176,7 @@ jobs:
           set -euo pipefail
           mkdir -p .dist/lgpl-src
           cp vendor/mtp/src/libmtp-*.tar.gz vendor/mtp/src/libusb-*.tar.bz2 .dist/lgpl-src/
+          cp Tools/mtp-claim.patch Tools/build-mtp-libs.sh .dist/lgpl-src/
           ls -l .dist/lgpl-src
 
       - uses: actions/upload-artifact@v7
@@ -287,7 +288,7 @@ jobs:
 
           Drag **Double Finder.app** to /Applications. The build is ad-hoc signed, not notarized, so macOS refuses the first launch. On macOS 15 and later, open **System Settings → Privacy & Security** after that refusal and click **Open Anyway** (right-click → Open no longer works there); on macOS 13 and 14, right-click the app → **Open**. Or clear the quarantine flag once: \`xattr -dr com.apple.quarantine \"/Applications/Double Finder.app\"\`.
 
-          The \`libmtp-*.tar.gz\` and \`libusb-*.tar.bz2\` assets are the unmodified upstream sources of the two LGPL-2.1 libraries bundled inside the app (Android/MTP support), provided here as required by the LGPL. See \`THIRD-PARTY.md\` in the app's Resources folder."
+          The \`libmtp-*.tar.gz\` and \`libusb-*.tar.bz2\` assets are the upstream sources of the two LGPL-2.1 libraries bundled for Android/MTP. To rebuild, put \`mtp-claim.patch\` and \`build-mtp-libs.sh\` in Tools/ and run the script. See \`THIRD-PARTY.md\` in the app's Resources folder."
 
           TAG="${GITHUB_REF#refs/tags/}"
           # The release may already exist (cut by hand before the tag was

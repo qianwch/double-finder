@@ -12,10 +12,10 @@
 # regardless of the build machine. Package.swift and package_app.sh prefer
 # vendor/mtp/ when it exists and fall back to the Homebrew prefixes otherwise.
 #
-# The two tarballs stay under vendor/mtp/src/ — they are the LGPL "corresponding
-# source" the CI attaches to every release next to the DMGs.
+# CI publishes the two original tarballs with this script and mtp-claim.patch.
+# Place both files in Tools/ to reproduce the patched libraries.
 #
-#   Tools/build-mtp-libs.sh            # build if missing
+#   Tools/build-mtp-libs.sh            # build if missing or the patch changed
 #   Tools/build-mtp-libs.sh --force    # rebuild from scratch
 set -euo pipefail
 
@@ -37,7 +37,10 @@ SRC="$DEST/src"
 MTP_LIB="$DEST/lib/libmtp.9.dylib"
 USB_LIB="$DEST/lib/libusb-1.0.0.dylib"
 
-if [ -f "$MTP_LIB" ] && [ -f "$USB_LIB" ] && [ "${1:-}" != "--force" ]; then
+PATCH="$ROOT/Tools/mtp-claim.patch"
+PATCH_HASH="$(shasum -a 256 "$PATCH" | awk '{print $1}')"
+if [ -f "$MTP_LIB" ] && [ -f "$USB_LIB" ] && [ "${1:-}" != "--force" ] &&
+    grep -qx "mtp-claim $PATCH_HASH" "$DEST/VERSION" 2>/dev/null; then
     echo "libmtp + libusb already built: $DEST/lib"
     echo "    $(otool -l "$MTP_LIB" | grep -A3 -m1 LC_BUILD_VERSION | grep minos | tr -s ' ')"
     exit 0
@@ -81,6 +84,8 @@ trap 'rm -rf "$BUILD"' EXIT
 
 echo "==> Building libusb $LIBUSB_VERSION (arch $HOST_ARCH, macOS >= $DEPLOYMENT_TARGET)"
 tar -xjf "$SRC/$LIBUSB_FILE" -C "$BUILD"
+tar -xzf "$SRC/$LIBMTP_FILE" -C "$BUILD"
+patch -d "$BUILD" -p1 -F 0 < "$PATCH"
 (
     cd "$BUILD/libusb-$LIBUSB_VERSION"
     # configure's AC_CHECK_FUNCS is a bare link test against the SDK's .tbd
@@ -100,7 +105,6 @@ tar -xjf "$SRC/$LIBUSB_FILE" -C "$BUILD"
 )
 
 echo "==> Building libmtp $LIBMTP_VERSION (arch $HOST_ARCH, macOS >= $DEPLOYMENT_TARGET)"
-tar -xzf "$SRC/$LIBMTP_FILE" -C "$BUILD"
 (
     cd "$BUILD/libmtp-$LIBMTP_VERSION"
     # Point configure at the libusb just built without needing pkg-config
@@ -143,4 +147,6 @@ for lib in "$MTP_LIB" "$USB_LIB"; do
         exit 1
     fi
 done
+nm -gU "$USB_LIB" | grep ' _libusb_darwin_mtp_claim_mode$' >/dev/null
+printf 'mtp-claim %s\n' "$PATCH_HASH" >> "$DEST/VERSION"
 echo "    $DEST"

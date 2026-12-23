@@ -1,0 +1,71 @@
+--- a/libusb-1.0.30/libusb/os/darwin_usb.c
++++ b/libusb-1.0.30/libusb/os/darwin_usb.c
+@@ -1835,2 +1835,20 @@
+
++/* Double Finder, 2026-12-23 (LGPL-2.1-or-later). The caller brackets
++ * one synchronous libmtp open on this thread. No change for other clients.
++ * Return the previous claim result: 1 = seize refused, 2 = changed, 3 = busy. */
++static _Thread_local struct {
++  uint64_t session;
++  int interface_number;
++  int result;
++} mtp_claim;
++
++int API_EXPORTED libusb_darwin_mtp_claim_mode(uint64_t session, int interface_number);
++int API_EXPORTED libusb_darwin_mtp_claim_mode(uint64_t session, int interface_number) {
++  int previous = mtp_claim.result;
++  mtp_claim.session = session;
++  mtp_claim.interface_number = interface_number;
++  mtp_claim.result = 0;
++  return previous;
++}
++
+ static int darwin_claim_interface(struct libusb_device_handle *dev_handle, uint8_t iface) {
+@@ -1849,2 +1867,6 @@
+
++  if (mtp_claim.session && mtp_claim.session != dpriv->session) {
++    mtp_claim.result = 2;
++    return LIBUSB_ERROR_NO_DEVICE;
++  }
+   kresult = darwin_get_interface (dpriv->device, iface, &usbInterface);
+@@ -1911,3 +1933,11 @@
+   kresult = (*IOINTERFACE(cInterface))->USBInterfaceOpen(IOINTERFACE(cInterface));
++  /* Keep ownership on this handle if the other client cooperates. */
++  if (kresult == kIOReturnExclusiveAccess && mtp_claim.session && mtp_claim.interface_number == iface) {
++    kresult = (*IOINTERFACE(cInterface))->USBInterfaceOpenSeize(IOINTERFACE(cInterface));
++  }
+   if (kresult != kIOReturnSuccess) {
++    if (mtp_claim.session && kresult == kIOReturnExclusiveAccess)
++      mtp_claim.result = mtp_claim.interface_number == iface ? 1 : 3;
++    (*IOINTERFACE(cInterface))->Release(IOINTERFACE(cInterface));
++    IOINTERFACE(cInterface) = NULL;
+     usbi_info (ctx, "USBInterfaceOpen: %s", darwin_error_str(kresult));
+--- a/libmtp-1.1.23/src/libusb1-glue.c
++++ b/libmtp-1.1.23/src/libusb1-glue.c
+@@ -1934,2 +1934,5 @@
+    */
++  /* Double Finder, 2026-12-23 (LGPL-2.1-or-later). On macOS a user
++   * client can look like a driver. Do not capture the whole USB device. */
++#ifndef __APPLE__
+   if (FLAG_UNLOAD_DRIVER(ptp_usb) &&
+@@ -1941,3 +1944,3 @@
+   }
+-
++#endif
+
+@@ -1984,2 +1987,7 @@
+       fprintf(stderr, "error returned by libusb_claim_interface() = %d", usbresult);
++    /* Double Finder, 2026-12-23 (LGPL-2.1-or-later): a failed claim must
++     * not leave the device open while another application is using it. */
++    libusb_free_config_descriptor(config);
++    libusb_close(device_handle);
++    ptp_usb->handle = NULL;
+     return -1;
+@@ -2325,2 +2333,3 @@
+       LIBMTP_ERROR("LIBMTP PANIC: failed to open session on second attempt\n");
++      libusb_close(ptp_usb->handle);
+       libusb_free_device_list (devs, 0);
+@@ -2343,2 +2352,3 @@
+     libusb_release_interface(ptp_usb->handle, ptp_usb->interface);
++    libusb_close(ptp_usb->handle);
+     libusb_free_device_list (devs, 0);

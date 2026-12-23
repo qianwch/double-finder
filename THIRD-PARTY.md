@@ -124,14 +124,17 @@ linked libraries, `Contents/Frameworks/`); Help ▸ About opens them.
   speaks PTP (the photo subset) and cannot see a phone's storage.
 - **License:** LGPL-2.1-or-later (both libraries).
 - **Linking:** **dynamically linked**, never statically. The packaged app ships
-  the unmodified `libmtp.9.dylib` and `libusb-1.0.0.dylib` in
+  the patched `libmtp.9.dylib` and `libusb-1.0.0.dylib` in
   `Contents/Frameworks/` with their install names rewritten to `@rpath` — you
   are free to replace them with your own build of the same library.
 - **Bundled license text:** `Contents/Frameworks/libmtp-COPYING.txt` and
   `libusb-COPYING.txt` (copied from the source trees at packaging time).
-- **Corresponding source (LGPL §4):** the dylibs are unmodified builds of the
-  upstream releases, compiled by `Tools/build-mtp-libs.sh` from the pinned,
-  checksum-verified tarballs (with the deployment target held at macOS 13).
+- **Corresponding source (LGPL §4):** `Tools/build-mtp-libs.sh` applies
+  `Tools/mtp-claim.patch` to the pinned, checksum-verified upstream tarballs.
+  The patch adds optional scoped interface takeover and cleans up failed USB
+  claims. It also avoids whole-device driver detachment on macOS. The build
+  script and patch ship in `Contents/Resources/` and alongside the release
+  archives. Put both files in `Tools/` and run the script to rebuild.
   `package_app.sh` records the exact versions that went into each build, with
   the upstream source tarball URLs, in `Contents/Frameworks/SOURCES.txt`, and
   every GitHub release carries the very tarballs the bundled dylibs were built

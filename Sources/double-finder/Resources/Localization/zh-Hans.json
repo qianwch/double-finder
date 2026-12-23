@@ -774,5 +774,21 @@
   "Use Automatic Location": "自动查找路径",
   "Wireless discovery": "无线发现",
   "ADB symbolic-link download is not supported": "ADB 不支持下载符号链接",
-  "Cannot read directory": "无法读取目录"
+  "Cannot read directory": "无法读取目录",
+  "Take Over": "接管连接",
+  "USB clients: %@. If the interface is busy, Double Finder will request its release. No process will be quit without confirmation.": "已打开 USB 接口的进程有 %@。若接口被独占，Double Finder 会请求对方释放。结束进程前会请你确认。",
+  "USB clients: %@. If the phone is busy, disconnect it in the other app and retry.": "已打开 USB 接口的进程有 %@。若手机被占用，请在其他应用中断开后重试。",
+  "Could not take over the MTP connection": "未能接管 MTP 连接",
+  "The interface is still busy after macOS requested its release. Stop any active transfers, then retry.": "macOS 已请求释放接口，但接口仍被占用。请先停止正在进行的传输，再重试。",
+  "Processes with this interface open may include idle clients.": "以下进程打开了此接口，部分进程可能处于空闲状态。",
+  "Retry": "重试",
+  "Quit Process…": "结束进程…",
+  "Quit this process and reconnect?": "结束此进程并重新连接？",
+  "Quitting affects all devices using this process. Transfers may stop. Force quitting can lose unsaved changes.": "结束进程会影响它正在使用的所有设备，可能会中断传输。强制结束还可能丢失未保存的更改。",
+  "Quit and Retry": "正常退出并重试",
+  "Force Quit and Retry": "强制结束并重试",
+  "The USB client changed. Connect again to check the current owner.": "占用进程已变化。请重新连接以检查当前占用情况。",
+  "macOS could not quit the selected process.": "macOS 无法结束所选进程。",
+  "The phone may be busy. Disconnect it in the other app and retry.": "手机可能正被占用。请在其他应用中断开连接后重试。",
+  "If another copy of Double Finder is using the phone, eject it there first.": "如果另一个 Double Finder 实例正在使用手机，请先在那边弹出手机。"
 }

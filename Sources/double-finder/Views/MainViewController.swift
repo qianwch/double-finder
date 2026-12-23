@@ -3275,65 +3275,63 @@ class MainViewController: NSViewController {
         }
     }
 
-    /// Opens the MTP session first (it can take a second or two and is where
-    /// "phone locked" / "another app holds the USB interface" surface), then
-    /// points the active panel at the device root, which lists its storages.
-    private func connectAndroid(_ device: AndroidDevice) {
+    /// Capture the initiating panel through both the asynchronous open and
+    /// any retries. Never send a quit request on a normal Connect.
+    private func connectAndroid(_ device: AndroidDevice, panel: PanelState? = nil,
+                                release: (target: MTPReleaseTarget, force: Bool)? = nil) {
+        let panel = panel ?? activePanelVC.panelState
+        let registry = AndroidDeviceRegistry.shared
         Task {
             do {
-                let info = try await AndroidDeviceRegistry.shared.open(device)
-                await MainActor.run {
-                    self.activePanelVC.panelState.connectAndroid(device, label: info.label,
-                                                                 initialPath: "/")
+                let info: AndroidDeviceInfo
+                do {
+                    // Even after confirmation, give the client one last chance
+                    // to release voluntarily before touching a process.
+                    info = try await registry.open(device, seize: true)
+                } catch let busy as MTPBusy {
+                    guard let release, busy.clients.contains(release.target.client) else { throw busy }
+                    if registry.isOpen(device.sessionID) { return }
+                    try release.target.requestExit(for: device, force: release.force)
+                    info = try await registry.open(device, seize: true, afterRelease: true)
                 }
+                panel.connectAndroid(device, label: info.label, initialPath: "/")
+            } catch let busy as MTPBusy {
+                self.presentDeviceBusyAlert(busy, device: device, panel: panel)
             } catch {
-                await MainActor.run {
-                    guard let window = self.view.window else { return }
-                    // "Device busy" is the one MTP failure a user can actually
-                    // act on, so name the process holding it rather than listing
-                    // programs it might be.
-                    if let mtp = error as? MTPError, !mtp.holders.isEmpty {
-                        self.presentDeviceBusyAlert(holders: mtp.holders, in: window)
-                    } else {
-                        self.presentLocalizedError(error, in: window)
-                    }
-                }
+                if let window = self.view.window { self.presentLocalizedError(error, in: window) }
             }
         }
     }
 
-    /// Reports exactly who is holding the phone, with the fix for each known
-    /// offender. `ptpcamerad` is singled out because it is macOS's own process
-    /// (MTP rides on USB class 6, which the system treats as a camera) and it
-    /// can't simply be quit — SIP restarts it.
-    private func presentDeviceBusyAlert(holders: [String], in window: NSWindow) {
-        let listed = holders.joined(separator: ", ")
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = tr("%@ is using the phone", listed)
-
-        var advice: [String] = [tr("Quit it, then connect again.")]
-        if holders.contains(where: { $0.localizedCaseInsensitiveContains("chrome") }) {
-            advice.append(tr("Google Chrome holds on to Android devices for WebUSB and chrome://inspect; it has to be quit completely, not just closed."))
-        }
-        if holders.contains(where: { $0.localizedCaseInsensitiveContains("ptpcamera") }) {
-            advice.append(tr("ptpcamerad is a macOS process — it can't be quit. Unplug and replug the cable; if it keeps taking the device, open Image Capture, select the phone, and set \"Connecting this device opens: No application\"."))
-        }
-        if holders.contains(where: { $0.hasPrefix("Double Finder") }) {
-            advice.append(tr("Another copy of Double Finder is connected to this phone. Quit it, or disconnect the device there with the eject button."))
-        }
-        alert.informativeText = advice.joined(separator: "\n\n")
-        alert.addButton(withTitle: tr("OK"))
-        alert.addButton(withTitle: tr("Copy Details"))
-        alert.beginSheetModal(for: window) { response in
-            guard response == .alertSecondButtonReturn else { return }
-            // Second button copies a paste-ready report for bug threads.
-            let report = "Double Finder — MTP device busy\n"
-                + "holders: \(listed)\n"
-                + "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)\n"
-                + "hint: run `ioreg -w 0 -r -n SAMSUNG_Android | grep -i userclient` for the raw registry view"
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(report, forType: .string)
+    private func presentDeviceBusyAlert(_ busy: MTPBusy, device: AndroidDevice, panel: PanelState) {
+        guard let window = sheetHost() else { return }
+        let targets = MTPReleaseTarget.candidates(busy)
+        let alert = MTPConnectionAlerts.busy(device: device, clients: busy.clients, targets: targets)
+        alert.beginSheetModal(for: window) { [weak self] response in
+            let selection = (alert.accessoryView as? NSPopUpButton)?.indexOfSelectedItem ?? -1
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch response {
+                case .alertFirstButtonReturn:
+                    self.connectAndroid(device, panel: panel)
+                case .alertThirdButtonReturn:
+                    let report = "Double Finder — MTP [\(device.usbKey)]\n" +
+                        ProcessInfo.processInfo.operatingSystemVersionString + "\n" + alert.informativeText
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(report, forType: .string)
+                case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3):
+                    guard targets.indices.contains(selection), let host = self.sheetHost() else { return }
+                    let target = targets[selection]
+                    let confirm = MTPConnectionAlerts.confirmExit(target)
+                    confirm.beginSheetModal(for: host) { [weak self] choice in
+                        guard let force = MTPConnectionAlerts.exitChoice(choice) else { return }
+                        DispatchQueue.main.async {
+                            self?.connectAndroid(device, panel: panel, release: (target, force))
+                        }
+                    }
+                default: break
+                }
+            }
         }
     }
 
