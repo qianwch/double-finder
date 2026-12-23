@@ -774,5 +774,21 @@
   "Use Automatic Location": "경로 자동 검색",
   "Wireless discovery": "무선 검색",
   "ADB symbolic-link download is not supported": "ADB 심볼릭 링크 다운로드는 지원되지 않습니다",
-  "Cannot read directory": "디렉터리를 읽을 수 없습니다"
+  "Cannot read directory": "디렉터리를 읽을 수 없습니다",
+  "Take Over": "연결 인계",
+  "USB clients: %@. If the interface is busy, Double Finder will request its release. No process will be quit without confirmation.": "USB 클라이언트는 %@입니다. 인터페이스가 사용 중이면 해제를 요청합니다. 확인 없이 프로세스를 종료하지 않습니다.",
+  "USB clients: %@. If the phone is busy, disconnect it in the other app and retry.": "USB 클라이언트는 %@입니다. 휴대전화가 사용 중이면 다른 앱에서 연결을 끊고 다시 시도하세요.",
+  "Could not take over the MTP connection": "MTP 연결을 인계할 수 없음",
+  "The interface is still busy after macOS requested its release. Stop any active transfers, then retry.": "macOS가 해제를 요청했지만 여전히 사용 중입니다. 전송을 중지하고 다시 시도하세요.",
+  "Processes with this interface open may include idle clients.": "이 인터페이스를 연 프로세스 중 일부는 유휴 상태일 수 있습니다.",
+  "Retry": "다시 시도",
+  "Quit Process…": "프로세스 종료…",
+  "Quit this process and reconnect?": "이 프로세스를 종료하고 다시 연결하시겠습니까?",
+  "Quitting affects all devices using this process. Transfers may stop. Force quitting can lose unsaved changes.": "종료하면 이 프로세스를 사용하는 모든 기기에 영향을 주며 전송이 중단될 수 있습니다. 강제 종료하면 저장하지 않은 변경 사항이 손실될 수 있습니다.",
+  "Quit and Retry": "종료 후 다시 시도",
+  "Force Quit and Retry": "강제 종료 후 다시 시도",
+  "The USB client changed. Connect again to check the current owner.": "USB 클라이언트가 변경되었습니다. 다시 연결하여 상태를 확인하세요.",
+  "macOS could not quit the selected process.": "macOS가 선택한 프로세스를 종료할 수 없습니다.",
+  "The phone may be busy. Disconnect it in the other app and retry.": "휴대전화가 사용 중일 수 있습니다. 다른 앱에서 연결을 끊고 다시 시도하세요.",
+  "If another copy of Double Finder is using the phone, eject it there first.": "다른 Double Finder에서 휴대전화를 사용 중이면 먼저 해당 앱에서 추출하세요."
 }

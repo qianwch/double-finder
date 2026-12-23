@@ -20,7 +20,10 @@ SwiftUI), inspired by the Total Commander workflow.
 - **Android phones over USB (MTP):** plug one in, pick it under ⌘K ▸ Android,
   and it appears as a drive — browse, upload, download with byte progress,
   rename, recursively delete, and copy/move *within* the phone without the data
-  crossing USB.
+  crossing USB. When another client has the MTP interface open, **Take Over**
+  asks macOS to request its release and retries. If it stays busy, you can
+  select a process and confirm whether to quit it. Force quitting may interrupt
+  transfers or discard unsaved work.
 - **View modes** (⌘1/2/3): full details, brief, and thumbnails (Quick Look).
 - **Built-in viewer (F3):** a Total Commander–style Lister with three modes —
   text, hexadecimal and Quick Look preview (images, PDF, video, audio,
@@ -79,9 +82,9 @@ SwiftUI), inspired by the Total Commander workflow.
 - macOS 13 (Ventura) or later
 - Apple Silicon or Intel
 - `Tools/build-mtp-libs.sh` — required to **build**: compiles libusb + libmtp
-  (the Android/MTP backend links them) from the pinned upstream sources into
+  with the MTP takeover patch from the pinned upstream sources into
   `vendor/mtp/`, with the deployment target held at macOS 13 so the packaged
-  app really runs there. `brew install libmtp` also works for development, but
+  app really runs there. `brew install libmtp` supports basic MTP without takeover, but
   a Homebrew bottle only loads on the macOS it was built on or newer, so
   releases must use the script. The packaged `.app` bundles the libraries, so
   end users need nothing.

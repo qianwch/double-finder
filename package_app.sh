@@ -29,12 +29,14 @@ fi
 # when it exists, but SwiftPM does not notice the directory appearing, so a
 # release binary linked earlier against brew must be relinked: drop it.
 BIN="$(swift build -c release --arch "$HOST_ARCH" --show-bin-path)/$APP"
-if [ ! -f vendor/mtp/lib/libmtp.9.dylib ]; then
-    if Tools/build-mtp-libs.sh; then
-        rm -f "$BIN"
-    else
-        echo "    !! vendor/mtp build failed — falling back to Homebrew libmtp (release-unsafe on older macOS)"
-    fi
+# The script validates its patch stamp even for an existing vendor tree.
+if Tools/build-mtp-libs.sh; then
+    if [ vendor/mtp/VERSION -nt "$BIN" ]; then rm -f "$BIN"; fi
+elif [ -f vendor/mtp/lib/libmtp.9.dylib ]; then
+    echo "    !! vendor/mtp is incomplete or stale. Rebuild before packaging."
+    exit 1
+else
+    echo "    !! falling back to Homebrew libmtp (development only, no MTP takeover)"
 fi
 
 echo "==> Release build for this host ($HOST_ARCH)"
@@ -256,13 +258,13 @@ if [ -f "$MTP_LIB" ] && [ -f "$USB_LIB" ]; then
     for lic in "$USB_PREFIX/libusb-COPYING.txt" "$USB_PREFIX/COPYING" "$USB_PREFIX/../../Cellar/libusb/"*/COPYING; do
         [ -f "$lic" ] && cp "$lic" "$APPDIR/Contents/Frameworks/libusb-COPYING.txt" && break
     done
-    # LGPL-2.1 §4: the shipped dylibs are unmodified builds of the upstream
-    # releases; record the exact versions and where the corresponding source
-    # lives so a recipient can obtain (and rebuild / replace) them.
+    # Record the exact versions and include the build changes with the app.
     if [ "$MTP_ORIGIN" = vendored ]; then
         MTP_VER="$(awk '/^libmtp /{print $2}' vendor/mtp/VERSION)"
         USB_VER="$(awk '/^libusb /{print $2}' vendor/mtp/VERSION)"
-        MTP_BUILT_BY="compiled from the unmodified upstream sources by Tools/build-mtp-libs.sh
+        cp Tools/mtp-claim.patch Tools/build-mtp-libs.sh "$APPDIR/Contents/Resources/"
+        MTP_BUILT_BY="compiled with Tools/mtp-claim.patch by Tools/build-mtp-libs.sh
+(see Resources for the patch and build script, also published with the DMG)
 (deployment target macOS $(awk '/^deployment-target /{print $2}' vendor/mtp/VERSION))"
     else
         # Cellar directory names carry a "_N" revision suffix on formula rebuilds

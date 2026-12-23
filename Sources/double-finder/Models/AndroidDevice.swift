@@ -23,11 +23,19 @@ struct AndroidDevice: Equatable {
     let devNumber: UInt8
     /// Index into the raw-device array of the scan this came from.
     let rawIndex: Int
+    /// IOKit identifies one physical attachment even when the bus address is reused.
+    var usbSession: UInt64 = 0
+    var mtpInterface: UInt8?
+
+    func matches(_ other: AndroidDevice) -> Bool {
+        usbKey == other.usbKey && mtpInterface == other.mtpInterface
+    }
 
     /// Stable within one plug-in; re-plugging renumbers the device, which is
     /// correct — the old session is dead anyway.
     var usbKey: String {
-        String(format: "%04x:%04x@%u-%u", vendorID, productID, busLocation, UInt32(devNumber))
+        let location = String(format: "%04x:%04x@%u-%u", vendorID, productID, busLocation, UInt32(devNumber))
+        return usbSession == 0 ? location : location + "-" + String(usbSession)
     }
 
     /// Drive-bar / session identity.
@@ -60,9 +68,26 @@ struct AndroidDeviceInfo: Equatable {
 }
 
 enum AndroidDeviceScanner {
-    /// Enumerates plugged-in MTP devices without opening any session, so this is
-    /// cheap enough for a Refresh button.
+    // The table is static storage in libmtp. Preserve device-specific quirks when
+    // opening directly from IOKit, just as LIBMTP_Detect_Raw_Devices would.
+    static func entry(_ vendor: UInt16, _ product: UInt16) -> LIBMTP_device_entry_t? {
+        var entries: UnsafeMutablePointer<LIBMTP_device_entry_t>?
+        var count: Int32 = 0
+        guard LIBMTP_Get_Supported_Devices_List(&entries, &count) == 0, let entries else { return nil }
+        return UnsafeBufferPointer(start: entries, count: Int(count)).first {
+            $0.vendor_id == vendor && $0.product_id == product
+        }
+    }
+
     static func detect() -> [AndroidDevice] {
+        let known = USBOccupancy.mtpDevices().map { $0.device }
+        if !known.isEmpty { return known }
+        // Legacy / vendor-specific devices may only be identifiable by probing
+        // USB descriptors. Never let that block access to a known, busy phone.
+        return MTPClaim.queue.sync { probe() }
+    }
+
+    private static func probe() -> [AndroidDevice] {
         LIBMTP_Init()
         // Silences libmtp's debug channel. It does NOT silence the
         // "Device N (VID=… and PID=…) is a …" line that detection prints

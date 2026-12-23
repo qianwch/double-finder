@@ -309,7 +309,8 @@ final class ServerConnectionSheet: NSWindowController, NSTableViewDataSource, NS
         deviceStatus.font = .systemFont(ofSize: 12)
         deviceStatus.textColor = .secondaryLabelColor
         deviceStatus.lineBreakMode = .byWordWrapping
-        deviceStatus.maximumNumberOfLines = 4
+        deviceStatus.maximumNumberOfLines = 6
+        deviceStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let refresh = NSButton(title: tr("Refresh"), target: self, action: #selector(refreshAndroidClicked))
         refresh.bezelStyle = .rounded
         refresh.controlSize = .small
@@ -317,6 +318,7 @@ final class ServerConnectionSheet: NSWindowController, NSTableViewDataSource, NS
         deviceStack.orientation = .vertical
         deviceStack.alignment = .leading
         deviceStack.spacing = 12
+        deviceStatus.widthAnchor.constraint(equalTo: deviceStack.widthAnchor).isActive = true
         deviceForm = deviceStack
 
         credentialIcon.imageScaling = .scaleProportionallyUpOrDown
@@ -348,7 +350,7 @@ final class ServerConnectionSheet: NSWindowController, NSTableViewDataSource, NS
         // The three grids must actually SPAN the pane: an NSGridView only takes
         // its intrinsic width, and a text field's intrinsic width is a few
         // points, so without this every field collapses to a ~14pt stub.
-        for form in [sftpForm!, s3Form!, smbForm!, adbForm] {
+        for form in [sftpForm!, s3Form!, smbForm!, deviceForm!, adbForm] {
             form.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
         }
 
@@ -465,7 +467,7 @@ final class ServerConnectionSheet: NSWindowController, NSTableViewDataSource, NS
         let devices = androidDevices.map { entry -> (device: AndroidDevice, note: String) in
             if entry.isConnected { return (entry.device, tr("connected")) }
             if !entry.holders.isEmpty {
-                return (entry.device, tr("in use by %@", entry.holders.joined(separator: ", ")))
+                return (entry.device, entry.holders.joined(separator: ", "))
             }
             return (entry.device, "USB")
         }
@@ -531,6 +533,7 @@ final class ServerConnectionSheet: NSWindowController, NSTableViewDataSource, NS
         deviceForm.isHidden = kind != .android
         adbForm.isHidden = kind != .adb
         emptyLabel.isHidden = kind != nil
+        connectButton.title = tr("Connect")
         connectButton.isEnabled = kind != nil
         if case .adbDevice(let d) = subject { connectButton.isEnabled = d.isAuthorized }
         autoSaveHint.isHidden = !isEditable(subject)
@@ -796,7 +799,7 @@ final class ServerConnectionSheet: NSWindowController, NSTableViewDataSource, NS
         androidScanning = true
         reloadRail()
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // Occupancy is read here, in the same pass, so a row's note always
             // describes the moment it was scanned. Deliberately NOT filtered by
             // process name: a *second copy of this app* holding the device shows
@@ -804,8 +807,7 @@ final class ServerConnectionSheet: NSWindowController, NSTableViewDataSource, NS
             // reporting — `isConnected` already distinguishes our own session.
             let devices = AndroidDeviceScanner.detect().map { device -> AndroidRow in
                 AndroidRow(device: device,
-                           holders: USBOccupancy.holders(vendorID: device.vendorID,
-                                                         productID: device.productID),
+                           holders: USBOccupancy.snapshot(device)?.holders ?? [],
                            isConnected: AndroidDeviceRegistry.shared.isOpen(device.sessionID))
             }
             DispatchQueue.main.async { [weak self] in
@@ -820,17 +822,23 @@ final class ServerConnectionSheet: NSWindowController, NSTableViewDataSource, NS
 
     private func updateDeviceStatus() {
         guard case .device(let device) = subject else { return }
-        let entry = androidDevices.first { $0.device.usbKey == device.usbKey }
-        if let entry = entry, entry.isConnected {
+        let entry = androidDevices.first { $0.device.matches(device) }
+        connectButton.isEnabled = entry != nil
+        connectButton.title = tr("Connect")
+        if let entry, entry.isConnected {
             deviceStatus.stringValue = tr("Already connected in this app.")
-        } else if let entry = entry, !entry.holders.isEmpty {
-            // Reuses the string the old sheet already shipped in six languages.
-            deviceStatus.stringValue = tr("%@ is connected but held by %@. Quit that program (Chrome must be quit completely), then press Refresh.",
-                                          device.displayName, entry.holders.joined(separator: ", "))
+        } else if let entry, !entry.holders.isEmpty {
+            let names = entry.holders.joined(separator: ", ")
+            if MTPClaim.supportsSeize && device.mtpInterface != nil {
+                connectButton.title = tr("Take Over")
+                deviceStatus.stringValue = tr("USB clients: %@. If the interface is busy, Double Finder will request its release. No process will be quit without confirmation.", names)
+            } else {
+                deviceStatus.stringValue = tr("USB clients: %@. If the phone is busy, disconnect it in the other app and retry.", names)
+            }
         } else if entry != nil {
             deviceStatus.stringValue = tr("Ready to connect.")
         } else {
-            deviceStatus.stringValue = tr("No device found. Connect the phone by USB, unlock it, and set the USB connection to \"File transfer\". If it still doesn't appear, quit Google Chrome — it holds on to Android devices.")
+            deviceStatus.stringValue = tr("The phone was disconnected.")
         }
     }
 

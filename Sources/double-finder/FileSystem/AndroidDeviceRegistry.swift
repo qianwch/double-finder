@@ -5,18 +5,10 @@ import Clibmtp
 /// the presentation layer (`presentLocalizedError`), per the project's i18n rule.
 struct MTPError: LocalizedError {
     let message: String
-    /// Process names currently holding the device, when they could be read from
-    /// the IO registry. Lets the UI name the culprit instead of guessing.
-    var holders: [String] = []
     var errorDescription: String? { message }
 
-    /// The USB interface is held by another process. On macOS the usual culprit
-    /// is **Google Chrome** (WebUSB / chrome://inspect grabs Android devices and
-    /// keeps them), followed by `ptpcamerad` — macOS treats the MTP interface as
-    /// a camera because MTP rides on USB class 6 (PTP) — then Android File
-    /// Transfer / OpenMTP.
     static let deviceBusy = MTPError(message:
-        "Another program is using the phone. Quit Google Chrome, Android File Transfer or Image Capture, then reconnect.")
+        "The phone may be busy. Disconnect it in the other app and retry.")
     static let openFailed = MTPError(message:
         "Can't open the phone. Unlock it and set the USB connection to \"File transfer\".")
     /// Session opened but no storage came back — on Android this means the phone
@@ -87,39 +79,23 @@ final class AndroidDeviceRegistry: @unchecked Sendable {
     /// the entire object tree up front, which stalls for minutes on a phone
     /// holding tens of thousands of photos.
     @discardableResult
-    func open(_ device: AndroidDevice) async throws -> AndroidDeviceInfo {
+    func open(_ device: AndroidDevice, seize: Bool = false, afterRelease: Bool = false) async throws -> AndroidDeviceInfo {
         if let existing = session(for: device.sessionID) { return existing.info }
 
         let info: AndroidDeviceInfo = try await withCheckedThrowingContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                LIBMTP_Init()
-                LIBMTP_Set_Debug(0)
-
-                var raw: UnsafeMutablePointer<LIBMTP_raw_device_t>?
-                var count: Int32 = 0
-                guard LIBMTP_Detect_Raw_Devices(&raw, &count) == LIBMTP_ERROR_NONE,
-                      let list = raw, Int(count) > 0 else {
-                    cont.resume(throwing: MTPError.disconnected); return
+            MTPClaim.queue.async {
+                // Recheck under serialization. Two simultaneous Connect actions
+                // must not open competing handles or observe a half-open session.
+                if let existing = self.session(for: device.sessionID) {
+                    cont.resume(returning: existing.info)
+                    return
                 }
-                defer { free(list) }
-
-                // Re-find by USB location: the index from the caller's scan may
-                // be stale if devices were plugged/unplugged since.
-                var index = -1
-                for i in 0..<Int(count) where list[i].bus_location == device.busLocation
-                    && list[i].devnum == device.devNumber {
-                    index = i
-                }
-                guard index >= 0 else {
-                    cont.resume(throwing: MTPError.disconnected); return
-                }
-                guard let dev = LIBMTP_Open_Raw_Device_Uncached(&list[index]) else {
-                    // libusb only says "access denied"; the registry knows who
-                    // actually holds the interface.
-                    var err = MTPError.deviceBusy
-                    err.holders = USBOccupancy.holders(vendorID: device.vendorID,
-                                                       productID: device.productID)
-                    cont.resume(throwing: err); return
+                let dev: UnsafeMutablePointer<LIBMTP_mtpdevice_t>
+                do {
+                    dev = try MTPClaim.open(device, seize: seize, afterRelease: afterRelease)
+                } catch {
+                    cont.resume(throwing: error)
+                    return
                 }
 
                 let info = AndroidDeviceInfo(
@@ -130,21 +106,19 @@ final class AndroidDeviceRegistry: @unchecked Sendable {
                         LIBMTP_Check_Capability(dev, LIBMTP_DEVICECAP_GetPartialObject) != 0)
 
                 let s = Session(device: dev, key: device.usbKey, info: info)
-                self.lock.lock(); self.sessions[device.sessionID] = s; self.lock.unlock()
+                // Nothing is published until storage access is confirmed.
+                s.queue.sync { Self.readStorages(s) }
+                guard !s.storages.isEmpty else {
+                    LIBMTP_Release_Device(dev)
+                    cont.resume(throwing: MTPError.noStorage)
+                    return
+                }
+                self.lock.withLock { self.sessions[device.sessionID] = s }
                 cont.resume(returning: info)
             }
         }
 
-        // Only worth watching once something is actually open.
         await MainActor.run { self.usbWatcher.start() }
-
-        try await refreshStorages(device.sessionID)
-        guard !storages(device.sessionID).isEmpty else {
-            // A locked phone opens fine but exposes nothing — don't leave a
-            // useless session (and the USB claim) behind.
-            close(device.sessionID)
-            throw MTPError.noStorage
-        }
         return info
     }
 
@@ -223,28 +197,30 @@ final class AndroidDeviceRegistry: @unchecked Sendable {
     // MARK: - Storages
 
     func refreshStorages(_ sessionID: String) async throws {
-        try await perform(sessionID) { s in
-            LIBMTP_Get_Storage(s.device, Int32(LIBMTP_STORAGE_SORTBY_NOTSORTED))
-            var out: [MTPStorage] = []
-            var cur = s.device.pointee.storage
-            var index = 0
-            while let st = cur {
-                let described = st.pointee.StorageDescription.map { String(cString: $0) } ?? ""
-                // Some devices report an empty description; keep a stable label
-                // so the virtual path stays addressable.
-                let name = MTPPath.sanitizeStorageName(
-                    described.isEmpty ? "Storage \(index + 1)" : described)
-                out.append(MTPStorage(id: st.pointee.id, name: name,
-                                      freeBytes: Int64(bitPattern: st.pointee.FreeSpaceInBytes),
-                                      capacityBytes: Int64(bitPattern: st.pointee.MaxCapacity)))
-                s.cache.record(path: "/" + name,
-                               node: MTPNode(storageID: st.pointee.id,
-                                             objectID: MTPNode.rootObjectID))
-                cur = st.pointee.next
-                index += 1
-            }
-            s.storages = out
+        try await perform(sessionID) { Self.readStorages($0) }
+    }
+
+    private static func readStorages(_ s: Session) {
+        LIBMTP_Get_Storage(s.device, Int32(LIBMTP_STORAGE_SORTBY_NOTSORTED))
+        var out: [MTPStorage] = []
+        var cur = s.device.pointee.storage
+        var index = 0
+        while let st = cur {
+            let described = st.pointee.StorageDescription.map { String(cString: $0) } ?? ""
+            // Some devices report an empty description; keep a stable label
+            // so the virtual path stays addressable.
+            let name = MTPPath.sanitizeStorageName(
+                described.isEmpty ? "Storage \(index + 1)" : described)
+            out.append(MTPStorage(id: st.pointee.id, name: name,
+                                  freeBytes: Int64(bitPattern: st.pointee.FreeSpaceInBytes),
+                                  capacityBytes: Int64(bitPattern: st.pointee.MaxCapacity)))
+            s.cache.record(path: "/" + name,
+                           node: MTPNode(storageID: st.pointee.id,
+                                         objectID: MTPNode.rootObjectID))
+            cur = st.pointee.next
+            index += 1
         }
+        s.storages = out
     }
 }
 
@@ -616,23 +592,28 @@ extension AndroidDeviceRegistry {
         // exactly when a user needs to know who is holding it.
         let mode = ProcessInfo.processInfo.environment["NC_MTP_DIAG"] ?? "1"
         if mode == "usb" {
+            print("Native MTP takeover: \(MTPClaim.supportsSeize)")
             let seen = USBOccupancy.mtpDevices()
             print("MTP-capable USB devices (IOKit only): \(seen.count)")
             for d in seen {
-                let who = d.holders.isEmpty ? "free" : "held by \(d.holders.joined(separator: ", "))"
-                print("  \(d.name) — \(who)")
+                let who = d.clients.map { "\($0.name) (PID \($0.pid))" }.joined(separator: ", ")
+                print("  \(d.device.displayName) [\(d.device.usbKey)] — MTP clients: \(who)")
             }
             if seen.isEmpty { print("  none attached") }
             return
         }
 
         let devices = AndroidDeviceScanner.detect()
-        print("libmtp raw devices: \(devices.count)")
+        if mode == "claim", devices.count != 1 {
+            print("Claim diagnostic requires exactly one phone")
+            return
+        }
+        print("MTP devices: \(devices.count)")
         for d in devices {
             print("  \(d.displayName)  [\(d.usbKey)]  session=\(d.sessionID)")
-            let holders = USBOccupancy.holders(vendorID: d.vendorID, productID: d.productID)
+            let holders = USBOccupancy.snapshot(d)?.holders ?? []
             if !holders.isEmpty {
-                print("    held by: \(holders.joined(separator: ", "))")
+                print("    MTP clients: \(holders.joined(separator: ", "))")
             }
         }
         guard let first = devices.first else {
@@ -644,7 +625,12 @@ extension AndroidDeviceRegistry {
         Task {
             defer { sem.signal() }
             do {
-                let info = try await shared.open(first)
+                let info = try await shared.open(first, seize: mode == "claim")
+                defer { shared.close(first.sessionID) }
+                if mode == "claim" {
+                    print("MTP claim succeeded, storages: \(shared.storages(first.sessionID).count)")
+                    return
+                }
                 print("opened: \(info.label)  model=\(info.model) serial=\(info.serial)")
                 print("partial read (GetPartialObject): \(info.supportsPartialRead)")
                 for st in shared.storages(first.sessionID) {
@@ -669,16 +655,22 @@ extension AndroidDeviceRegistry {
                 if ProcessInfo.processInfo.environment["NC_MTP_DIAG"] == "write" {
                     try await runWriteChecks(first.sessionID)
                 }
-                shared.close(first.sessionID)
-                print("session closed cleanly")
+
             } catch {
                 print("open failed: \(error.localizedDescription)")
-                if let mtp = error as? MTPError, !mtp.holders.isEmpty {
-                    print("  holders: \(mtp.holders.joined(separator: ", "))")
+                if let busy = error as? MTPBusy {
+                    print("  MTP clients: \(busy.clients.map(\.name).joined(separator: ", "))")
+                    let targets = await MTPReleaseTarget.candidates(busy)
+                    for target in targets {
+                        print("  can request exit: \(target.client.name) (PID \(target.client.pid))")
+                    }
                 }
             }
         }
-        sem.wait()
+        // open() starts its USB watcher on the main actor.
+        while sem.wait(timeout: .now()) != .success {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
     }
 
     /// Exercises mkdir / rename / recursive delete on a scratch folder.

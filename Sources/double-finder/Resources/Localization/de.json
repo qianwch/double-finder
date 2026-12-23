@@ -774,5 +774,21 @@
   "Use Automatic Location": "Pfad automatisch ermitteln",
   "Wireless discovery": "Drahtlose Erkennung",
   "ADB symbolic-link download is not supported": "ADB unterstützt das Herunterladen symbolischer Links nicht",
-  "Cannot read directory": "Verzeichnis kann nicht gelesen werden"
+  "Cannot read directory": "Verzeichnis kann nicht gelesen werden",
+  "Take Over": "Übernehmen",
+  "USB clients: %@. If the interface is busy, Double Finder will request its release. No process will be quit without confirmation.": "USB-Clients: %@. Bei belegter Schnittstelle bittet Double Finder um Freigabe. Prozesse werden nur nach Bestätigung beendet.",
+  "USB clients: %@. If the phone is busy, disconnect it in the other app and retry.": "USB-Clients: %@. Trenne bei belegtem Gerät die Verbindung in der anderen App und versuche es erneut.",
+  "Could not take over the MTP connection": "MTP-Verbindung konnte nicht übernommen werden",
+  "The interface is still busy after macOS requested its release. Stop any active transfers, then retry.": "Die Schnittstelle ist trotz Freigabeanforderung durch macOS noch belegt. Stoppe laufende Übertragungen und versuche es erneut.",
+  "Processes with this interface open may include idle clients.": "Diese Prozesse haben die Schnittstelle geöffnet, einige sind möglicherweise inaktiv.",
+  "Retry": "Erneut versuchen",
+  "Quit Process…": "Prozess beenden …",
+  "Quit this process and reconnect?": "Diesen Prozess beenden und erneut verbinden?",
+  "Quitting affects all devices using this process. Transfers may stop. Force quitting can lose unsaved changes.": "Das Beenden betrifft alle Geräte dieses Prozesses und kann Übertragungen unterbrechen. Beim erzwungenen Beenden können ungesicherte Änderungen verloren gehen.",
+  "Quit and Retry": "Beenden und erneut versuchen",
+  "Force Quit and Retry": "Sofort beenden und erneut versuchen",
+  "The USB client changed. Connect again to check the current owner.": "Der USB-Client hat gewechselt. Verbinde das Gerät erneut, um die Belegung zu prüfen.",
+  "macOS could not quit the selected process.": "macOS konnte den ausgewählten Prozess nicht beenden.",
+  "The phone may be busy. Disconnect it in the other app and retry.": "Das Telefon ist möglicherweise belegt. Trenne es in der anderen App und versuche es erneut.",
+  "If another copy of Double Finder is using the phone, eject it there first.": "Wenn eine weitere Instanz von Double Finder das Telefon verwendet, wirf es dort zuerst aus."
 }
