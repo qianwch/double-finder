@@ -134,10 +134,9 @@ final class QueueCompactView: NSView {
     private let icon = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let percentLabel = NSTextField(labelWithString: "")
-    private let bar = NSProgressIndicator()
+    private let bar = TransferProgressBar(controlSize: .small)
     private let chevron = NSImageView()
     private let cancelButton = NSButton()
-    private var spinning = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -153,12 +152,6 @@ final class QueueCompactView: NSView {
         percentLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         percentLabel.textColor = .secondaryLabelColor
         percentLabel.alignment = .right
-
-        bar.style = .bar
-        bar.controlSize = .small
-        bar.minValue = 0; bar.maxValue = 1
-        bar.isIndeterminate = false
-        bar.usesThreadedAnimation = true
 
         chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
         chevron.contentTintColor = .secondaryLabelColor
@@ -214,15 +207,7 @@ final class QueueCompactView: NSView {
     func update(symbol: String, name: String, fraction: Double?) {
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         nameLabel.stringValue = name
-        if let f = fraction {
-            if spinning { bar.stopAnimation(nil); spinning = false }
-            bar.isIndeterminate = false
-            bar.doubleValue = f
-            percentLabel.stringValue = "\(Int((f * 100).rounded()))%"
-        } else {
-            if !spinning { bar.isIndeterminate = true; bar.startAnimation(nil); spinning = true }
-            percentLabel.stringValue = ""
-        }
+        bar.update(fraction: fraction, percentLabel: percentLabel)
     }
 
     override func mouseDown(with event: NSEvent) { onClick?() }

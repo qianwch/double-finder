@@ -26,10 +26,59 @@ struct TransferRateSampler {
     }
 }
 
+/// On macOS 26 a bar switched from indeterminate to determinate can keep
+/// drawing the moving segment while byte updates arrive. Keep each native
+/// indicator in one mode and show only the one matching the current phase.
+final class TransferProgressBar: NSView {
+    private let progress = NSProgressIndicator()
+    private let activity = NSProgressIndicator()
+
+    init(controlSize: NSControl.ControlSize) {
+        super.init(frame: .zero)
+        progress.isIndeterminate = false
+        progress.maxValue = 1
+        activity.isIndeterminate = true
+        activity.isHidden = true
+        for bar in [progress, activity] {
+            bar.style = .bar
+            bar.controlSize = controlSize
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(bar)
+            NSLayoutConstraint.activate([
+                bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+                bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+                bar.topAnchor.constraint(equalTo: topAnchor),
+                bar.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(fraction: Double?, percentLabel: NSTextField) {
+        if let fraction {
+            progress.doubleValue = fraction
+            percentLabel.stringValue = "\(Int((fraction * 100).rounded()))%"
+            if !activity.isHidden {
+                activity.stopAnimation(nil)
+                activity.isHidden = true
+                progress.isHidden = false
+            }
+        } else {
+            percentLabel.stringValue = ""
+            if activity.isHidden {
+                progress.isHidden = true
+                activity.isHidden = false
+                activity.startAnimation(nil)
+            }
+        }
+    }
+}
+
 class ProgressSheet: NSWindowController {
     let operation: FileOperation
     private weak var lastPhase: FileOperation?
-    private var progressBar: NSProgressIndicator!
+    private let progressBar = TransferProgressBar(controlSize: .regular)
     private var operationLabel: NSTextField!
     private var fileLabel: NSTextField!
     private let percentLabel = NSTextField(labelWithString: "")
@@ -84,12 +133,6 @@ class ProgressSheet: NSWindowController {
         }
         statsLabel.textColor = .secondaryLabelColor
 
-        progressBar = NSProgressIndicator()
-        progressBar.style = .bar
-        progressBar.minValue = 0
-        progressBar.maxValue = 1
-        progressBar.isIndeterminate = operation.indeterminate && operation.totalUnits == 0
-        if progressBar.isIndeterminate { progressBar.startAnimation(nil) }
         progressBar.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(progressBar)
 
@@ -189,14 +232,7 @@ class ProgressSheet: NSWindowController {
             stats = "\(operation.completedUnits)/\(units)  ·  \(Self.speedText(totalBytes: 0, bytesRate: 0, filesRate: rate))"
         }
         statsLabel.stringValue = stats
-        if let fraction {
-            if progressBar.isIndeterminate { progressBar.stopAnimation(nil); progressBar.isIndeterminate = false }
-            progressBar.doubleValue = fraction
-            percentLabel.stringValue = "\(Int((fraction * 100).rounded()))%"
-        } else {
-            if !progressBar.isIndeterminate { progressBar.isIndeterminate = true; progressBar.startAnimation(nil) }
-            percentLabel.stringValue = ""
-        }
+        progressBar.update(fraction: fraction, percentLabel: percentLabel)
         if self.operation.isComplete {
             timer?.invalidate()
             window?.sheetParent?.endSheet(window!, returnCode: .OK)
