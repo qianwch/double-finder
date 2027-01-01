@@ -311,6 +311,7 @@ class LocalFS: VirtualFS {
                        progress: (@Sendable (Int64) -> Void)? = nil,
                        shouldCancel: (@Sendable () -> Bool)? = nil) async throws {
         try await Task.detached(priority: .userInitiated) {
+            let sources = PackExclusions.includedSources(sources)
             guard !sources.isEmpty else { return }
             // When baseDir is set, store each source by its path relative to it
             // so the archive preserves the folder hierarchy; otherwise by name.

@@ -77,6 +77,27 @@ final class ArchiveRemoteTransferTests: XCTestCase {
         XCTAssertEqual(suggested, exists ? "output 3" : "output 2")
     }
 
+    func testPackSkipsIgnoredSourcesBeforeExportAndCountsOnlyPackedBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: source.appendingPathComponent(".Trashes"), withIntermediateDirectories: true)
+        for name in ["report.xlsx", "~$report.xlsx", ".Trashes/old.xlsx"] {
+            try Data("file".utf8).write(to: source.appendingPathComponent(name))
+        }
+        // Exercise the virtual-source staging path. The missing lock must never be exported.
+        let output = root.appendingPathComponent("out.zip")
+        let op = PackProvider(sourceFS: LocalFS(), destinationFS: nil).makeOperation(
+            archivePath: output.path, sources: [source.path, root.appendingPathComponent("~$gone.xlsx").path],
+            opts: .init(baseName: "out", format: .builtIn(.zip), level: 0, password: nil, volumeSize: nil),
+            baseDir: nil, total: 0)
+        await run(op)
+        XCTAssertTrue(op.failures.isEmpty, "\(op.failures)")
+        XCTAssertEqual(op.totalBytes, 4)
+        XCTAssertEqual(op.transferredBytes, 4)
+        XCTAssertEqual(try LibArchive.list(archivePath: output.path, password: nil), ["docs", "docs/report.xlsx"])
+    }
+
     func testPackingSameNamedVirtualSourcesKeepsBothContents() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

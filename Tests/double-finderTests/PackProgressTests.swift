@@ -1,7 +1,7 @@
 import XCTest
 @testable import double_finder
 
-/// 7-Zip `-bsp1` progress-line parsing (pure logic).
+/// Archive contents, source-byte progress and cleanup across pack formats.
 final class PackProgressTests: XCTestCase {
     private var dir = ""
 
@@ -25,6 +25,54 @@ final class PackProgressTests: XCTestCase {
         private var value: Int64 = 0
         func add(_ d: Int64) { lock.lock(); value += d; lock.unlock() }
         var total: Int64 { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    func testPackExclusionsMatchComponentsWithoutDroppingUserFiles() {
+        for path in ["Icon\r", ".fseventsd/log", "photos/.AppleDouble/a", "disk/.TemporaryItems/work",
+                     "folder/desktop.INI", "folder/EhThumbs.db", ".notes.swp", "docs/~$预算.xlsx", "~DF42.TMP"] {
+            XCTAssertTrue(PackExclusions.ignores(path: path), path)
+        }
+        for path in [".config/options", ".gitignore", "node_modules/a", ".DS_Store.bak", "__MACOSX-old/a",
+                     "notes.tmp", "notes~", "Icon", "photo._preview", "budget~$final.xlsx", ".~lock.readme"] {
+            XCTAssertFalse(PackExclusions.ignores(path: path), path)
+        }
+    }
+
+    func testAllFormatsOmitMetadataAndOfficeLocksButKeepUserDotfiles() async throws {
+        let root = URL(fileURLWithPath: dir)
+        let keep = ["src/.env", "src/.git/config", "src/doc/report.docx", "src/doc/Thumbs.db.txt"]
+        let skip = [".DS_Store", "src/._cover.jpg", "src/doc/THUMBS.DB", "src/doc/~$report.docx",
+                    "src/doc/.~lock.report.docx#", "src/doc/~WRD1234.tmp", "src/__MACOSX/doc/report.docx",
+                    "src/.Spotlight-V100/index", "src/empty/.DS_Store", "__MACOSX/selected.txt"]
+        for name in keep + skip {
+            let file = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: file)
+        }
+        let sources = ["src", ".DS_Store", "__MACOSX/selected.txt"].map { dir + "/" + $0 }
+        for format in ArchiveFormat.allCases {
+            let output = dir + "/out." + format.fileExtension
+            let sum = Sum()
+            try await LocalFS().createArchive(sources: sources, to: output, format: format, level: 1,
+                                              password: nil, baseDir: dir, progress: { sum.add($0) })
+            let entries = try LibArchive.listEntries(archivePath: output, password: nil)
+            XCTAssertEqual(Set(entries.filter { !$0.isDir }.map(\.path)), Set(keep), format.rawValue)
+            XCTAssertEqual(Set(entries.filter(\.isDir).map(\.path)), ["src", "src/.git", "src/doc", "src/empty"], format.rawValue)
+            XCTAssertEqual(sum.total, Int64(keep.count), format.rawValue)
+        }
+    }
+
+    func testIgnoredSelectionDoesNotOverwriteAnArchiveOrItsVolumes() async throws {
+        let ignored = dir + "/~$budget.xlsx"
+        try Data([1]).write(to: URL(fileURLWithPath: ignored))
+        for split in [false, true] {
+            let base = dir + "/old.zip"
+            let output = URL(fileURLWithPath: split ? base + ".001" : base)
+            try Data("keep".utf8).write(to: output)
+            try await LocalFS().createArchive(sources: [ignored], to: base, format: .zip, level: 0,
+                                              password: nil, volumeSize: split ? 1024 : nil)
+            XCTAssertEqual(try Data(contentsOf: output), Data("keep".utf8))
+        }
     }
 
     func testLibArchiveCreateReportsAllSourceBytes() throws {

@@ -22,7 +22,9 @@ Copy and move merge matching folders and keep items unique to the destination. B
 Under **More options**, **Keep Both** adds a number to the incoming file. For the remaining conflicts, you can automatically rename incoming files or overwrite only when the source is newer, larger or smaller. Choose a rule in the F5/F6 dialog and check **Use as default** to reuse it on future F5/F6 transfers.
 
 **Archives**
-Browse zip / tar / 7z / rar and more like folders — just press Return on them. **⌥F5** packs the selection into the other panel; **⌥F6** extracts an archive (with a progress sheet you can cancel; encrypted archives prompt for a password).
+Press Return to browse ZIP, TAR, 7z, RAR and other archives like folders. Press **⌥F6** to extract an archive. You can cancel during extraction. Encrypted archives prompt for a password.
+
+Press **⌥F5** to pack the selection into the other panel. Packing skips system metadata such as `.DS_Store`, `._*`, `__MACOSX` and `Thumbs.db` and temporary Office files such as `~$budget.xlsx` at every level. It keeps configuration files such as `.env` and `.gitignore`.
 
 **Connect to Server**
 **⌘K** opens one connection window for **SFTP**, **S3-compatible object storage** (AWS S3, MinIO, R2, Huawei OBS, …), and **SMB/NAS** — with live Bonjour discovery of servers on your network and a saved address book. Remote folders (and archives on SFTP) browse like local ones; S3 buckets/objects browse as folders/files. Copying to/from a server shows a progress bar (count-based for S3) and uses the same folder merge and file conflict choices.

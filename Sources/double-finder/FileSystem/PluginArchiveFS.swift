@@ -237,6 +237,8 @@ struct PluginArchiveFS: VirtualFS {
                               progress: @escaping @Sendable (Int64) -> Void,
                               shouldCancel: @escaping @Sendable () -> Bool) async throws {
         try await Task.detached(priority: .userInitiated) {
+            let sources = PackExclusions.includedSources(sources)
+            guard !sources.isEmpty else { return }
             let fm = FileManager.default
             var flat: [PluginArchiveSource] = []
             for src in sources {
@@ -250,6 +252,13 @@ struct PluginArchiveFS: VirtualFS {
                 guard let en = fm.enumerator(atPath: src) else { continue }
                 while let rel = en.nextObject() as? String {
                     if shouldCancel() { throw CancellationError() }
+                    if PackExclusions.ignores(name: (rel as NSString).lastPathComponent) {
+                        // On a file, skipDescendants can skip the next sibling directory.
+                        if en.fileAttributes?[.type] as? FileAttributeType == .typeDirectory {
+                            en.skipDescendants()
+                        }
+                        continue
+                    }
                     let full = (src as NSString).appendingPathComponent(rel)
                     var childIsDir: ObjCBool = false
                     guard fm.fileExists(atPath: full, isDirectory: &childIsDir), !childIsDir.boolValue else { continue }

@@ -649,6 +649,17 @@ final class PluginKitPackerCreateTests: XCTestCase {
         XCTAssertEqual(again.map { $0.name }, ["a.txt"])
     }
 
+    func testPluginOnlyReceivesSelectedAndNestedUserFiles() async throws {
+        let packer = JSONPacker()
+        try FileManager.default.createDirectory(atPath: tmp + "/src/__MACOSX", withIntermediateDirectories: true)
+        for name in ["src/__MACOSX/a.txt", "src/sub/~$notes.xlsx", "src/.DS_Store", "src/.gitignore", "._a.txt"] {
+            try Data([1]).write(to: URL(fileURLWithPath: tmp + "/" + name))
+        }
+        try await PluginArchiveFS.createArchive(sources: [tmp + "/src", tmp + "/._a.txt"], to: tmp + "/out.jpak",
+                                                packer: packer, baseDir: nil, progress: { _ in }, shouldCancel: { false })
+        XCTAssertEqual(Set(packer.created.map(\.entryPath)), ["src/a.txt", "src/sub/b.txt", "src/.gitignore"])
+    }
+
     func testReadOnlyPackerRefusesCreate() {
         let ro = ReadOnlyPacker()
         XCTAssertFalse(ro.canCreate)

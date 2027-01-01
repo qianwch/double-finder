@@ -1,5 +1,37 @@
 import Foundation
 
+/// Only known metadata and transient files are excluded from new archives.
+/// Ordinary dotfiles, project directories and user backups belong in the pack.
+enum PackExclusions {
+    private static let metadata: Set<String> = [
+        ".ds_store", "__macosx", "icon\r", ".localized", ".lsoverride",
+        ".spotlight-v100", ".fseventsd", ".trashes", ".trash", ".temporaryitems",
+        ".documentrevisions-v100", ".volumeicon.icns", ".metadata_never_index",
+        ".metadata_never_index_unless_rootfs", ".com.apple.timemachine.donotpresent",
+        ".appledouble", ".appledb", ".appledesktop", ".apdisk",
+        "thumbs.db", "ehthumbs.db", "ehthumbs_vista.db", "desktop.ini",
+        "$recycle.bin", "system volume information",
+    ]
+
+    nonisolated static func ignores(name: String) -> Bool {
+        if name.hasPrefix("._") || name.hasPrefix("~$") { return true }
+        let key = name.lowercased()
+        if key.hasPrefix(".~lock.") && key.hasSuffix("#") { return true }
+        if key.hasPrefix("~") && key.hasSuffix(".tmp") { return true }
+        if key.hasPrefix(".") && (key.hasSuffix(".swp") || key.hasSuffix(".swo")) { return true }
+        return metadata.contains(key)
+    }
+
+    /// An expanded selection can name a file inside an excluded directory.
+    nonisolated static func ignores(path: String) -> Bool {
+        path.split(separator: "/").contains { ignores(name: String($0)) }
+    }
+
+    nonisolated static func includedSources(_ paths: [String]) -> [String] {
+        paths.filter { !ignores(path: $0) }
+    }
+}
+
 /// Default base name the Pack dialog starts with. TC names the archive after
 /// the *source*: a single selected item keeps its own name (directories keep
 /// their full name, files drop the extension), a multi-item selection takes the

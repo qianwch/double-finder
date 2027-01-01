@@ -120,7 +120,8 @@ class FileOperation: ObservableObject {
 
     /// Synchronous on-disk size of a file or directory (recursive). Nonisolated:
     /// pure filesystem math, called from detached sizing tasks.
-    nonisolated static func sizeOnDisk(_ path: String) -> Int64 {
+    nonisolated static func sizeOnDisk(_ path: String, excluding: ((String) -> Bool)? = nil) -> Int64 {
+        if excluding?((path as NSString).lastPathComponent) == true { return 0 }
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: path, isDirectory: &isDir) else { return 0 }
@@ -130,6 +131,10 @@ class FileOperation: ObservableObject {
         var total: Int64 = 0
         if let en = fm.enumerator(at: URL(fileURLWithPath: path), includingPropertiesForKeys: [.fileSizeKey]) {
             while let f = en.nextObject() as? URL {
+                if excluding?(f.lastPathComponent) == true {
+                    if f.hasDirectoryPath { en.skipDescendants() }
+                    continue
+                }
                 total += Int64((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             }
         }

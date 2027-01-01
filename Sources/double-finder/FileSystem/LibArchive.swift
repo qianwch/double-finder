@@ -775,6 +775,8 @@ enum LibArchive {
                        volumeBytes: Int64? = nil,
                        onBytes: ((Int64) -> Void)? = nil,
                        shouldCancel: (() -> Bool)? = nil) throws {
+        let sources = sources.filter { !PackExclusions.ignores(path: $0.entryName) }
+        guard !sources.isEmpty else { return }
         guard let a = archive_write_new() else { throw Failure(message: "archive_write_new failed") }
         defer { archive_write_free(a) }
         let pw = (password?.isEmpty == false) ? password! : nil
@@ -860,7 +862,7 @@ enum LibArchive {
             archive_entry_set_size(entry, 0)
             if archive_write_header(a, entry) < WARN { throw Failure(message: errString(a)) }
             let kids = (try? fm.contentsOfDirectory(atPath: absPath))?.sorted() ?? []
-            for k in kids {
+            for k in kids where !PackExclusions.ignores(name: k) {
                 try addToArchive(a, absPath: absPath + "/" + k, entryName: entryName + "/" + k,
                                  onBytes: onBytes, shouldCancel: shouldCancel)
             }
