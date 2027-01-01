@@ -36,9 +36,9 @@ final class PanelSelectionTests: XCTestCase {
         let panel = PanelState(path: root.path)
         let vc = PanelViewController(panelState: panel, side: .left)
         // Exercise the production list's hit testing and modifier handling offscreen.
-        vc.view.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        _ = vc.view
+        vc.fileTableView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
         vc.fileTableView.viewMode = .full
-        vc.view.layoutSubtreeIfNeeded()
         let list = vc.fileTableView.body
         func click(_ name: String, shift: Bool = false) throws {
             let rect = list.geometry.rowRect(try row(name, in: panel), width: list.bounds.width)
