@@ -6,6 +6,10 @@ struct PackProvider {
     var sourceFS: VirtualFS? = nil
     let destinationFS: VirtualFS?
 
+    nonisolated static func sourceBytes(_ paths: [String]) -> Int64 {
+        paths.reduce(Int64(0)) { $0 + FileOperation.sizeOnDisk($1, excluding: PackExclusions.ignores(name:)) }
+    }
+
     static func isVolume(_ name: String, of archiveName: String) -> Bool {
         guard name.hasPrefix(archiveName + ".") else { return false }
         let suffix = name.dropFirst(archiveName.count + 1)
@@ -49,6 +53,9 @@ struct PackProvider {
         let split = opts.volumeSize != nil
         op.perItemOperation = { [weak op] _ in
             guard let op else { return }
+            // Skip explicit selections before staging or touching an existing output.
+            let sources = PackExclusions.includedSources(sources)
+            guard !sources.isEmpty else { return }
             let temp = FileManager.default.temporaryDirectory.appendingPathComponent("df-pack-" + UUID().uuidString)
             let archiveName = (archivePath as NSString).lastPathComponent
             let output = destinationFS == nil ? archivePath : temp.appendingPathComponent("output/" + archiveName).path
@@ -81,7 +88,7 @@ struct PackProvider {
                     localBase = sourceBase == nil ? nil : root.path
                     let captured = localSources
                     op.totalBytes = await Task.detached {
-                        captured.reduce(Int64(0)) { $0 + FileOperation.sizeOnDisk($1) }
+                        Self.sourceBytes(captured)
                     }.value
                 }
                 if destinationFS != nil {

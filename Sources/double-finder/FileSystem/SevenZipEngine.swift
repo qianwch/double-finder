@@ -122,6 +122,8 @@ enum SevenZipEngine {
                        volumeBytes: Int64? = nil,
                        onBytes: ((Int64) -> Void)? = nil,
                        shouldCancel: (() -> Bool)? = nil) throws {
+        let sources = sources.filter { !PackExclusions.ignores(path: $0.entryName) }
+        guard !sources.isEmpty else { return }
         var items: [(disk: String, archive: String)] = []
         for src in sources { collect(absPath: src.absPath, entryName: src.entryName, into: &items) }
         guard !items.isEmpty else { throw Failure(message: "Nothing to pack") }
@@ -170,7 +172,8 @@ enum SevenZipEngine {
         items.append((absPath, entryName))
         let isSymlink = (try? fm.destinationOfSymbolicLink(atPath: absPath)) != nil
         guard isDir.boolValue, !isSymlink else { return }
-        for kid in (try? fm.contentsOfDirectory(atPath: absPath))?.sorted() ?? [] {
+        let children = (try? fm.contentsOfDirectory(atPath: absPath))?.sorted() ?? []
+        for kid in children where !PackExclusions.ignores(name: kid) {
             collect(absPath: absPath + "/" + kid, entryName: entryName + "/" + kid, into: &items)
         }
     }

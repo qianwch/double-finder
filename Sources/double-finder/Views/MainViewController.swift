@@ -1927,7 +1927,9 @@ class MainViewController: NSViewController {
 
     func actionPackZip() {
         guard let window = sheetHost() else { return }
-        let items = pruneSelectedAncestors(activePanelVC.selectedOrCurrent)
+        let items = pruneSelectedAncestors(activePanelVC.selectedOrCurrent).filter {
+            !PackExclusions.ignores(path: $0.path)
+        }
         guard !items.isEmpty else { return }
         // TC convention: pack into the target (other) panel's folder, but name the
         // archive after the source: the single selected item, else the source folder.
@@ -2038,7 +2040,7 @@ class MainViewController: NSViewController {
             // Virtual sources are sized after export, never by probing their
             // remote paths in the local filesystem.
             let total = provider.sourceFS == nil ? await Task.detached(priority: .userInitiated) {
-                sources.reduce(Int64(0)) { $0 + FileOperation.sizeOnDisk($1) }
+                PackProvider.sourceBytes(sources)
             }.value : 0
             let op = provider.makeOperation(
                 archivePath: archivePath, sources: sources, opts: opts, baseDir: baseDir, total: total)
