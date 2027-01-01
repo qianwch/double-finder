@@ -12,7 +12,10 @@ class PanelState: ObservableObject {
     /// Views can compare against a cached value to skip redundant list reloads on
     /// cursor-only moves (where items don't change).
     private(set) var itemsVersion: Int = 0
-    @Published var selectedItems: Set<UUID> = []
+    @Published var selectedItems: Set<UUID> = [] {
+        // Clearing the last mark (including by pattern or inversion) ends the range.
+        didSet { if selectedItems.isEmpty { selectionAnchor = cursorIndex } }
+    }
     @Published var sortColumn: SortColumn = .name
     @Published var sortAscending: Bool = true
     /// Folder priority belongs to the hosting panel, shared by its tabs.
@@ -654,6 +657,7 @@ class PanelState: ObservableObject {
             ? Set(items.filter { selectedItems.contains($0.id) }.map { $0.path })
             : []
         let prevCursorName: String? = preserveSelection ? currentItem?.path : nil
+        let prevAnchorPath = preserveSelection && pendingCursor == nil ? rangeAnchorPath : nil
         let prevSizes: [String: Int64] = preserveSelection
             ? Dictionary(items.compactMap { item -> (String, Int64)? in
                   item.calculatedSize.map { (item.name, $0) }
@@ -728,7 +732,8 @@ class PanelState: ObservableObject {
                     cursorName = pending
                     self.pendingScrollToCursor = true
                 }
-                self.rebuildItems(selectedNames: prevSelectedNames, cursorName: cursorName, sizes: prevSizes)
+                self.rebuildItems(selectedNames: prevSelectedNames, cursorName: cursorName,
+                                  sizes: prevSizes, anchorPath: prevAnchorPath)
                 if local { self.watcher.watch(path) }
                 self.rememberVolumePath(path)
                 // A load also means "something may have changed on disk"
@@ -775,7 +780,8 @@ class PanelState: ObservableObject {
 
     /// Derives the visible `items` from the cache: applies the text filter, adds
     /// "..", restores selection/cursor/sizes, and notifies the view.
-    private func rebuildItems(selectedNames: Set<String>, cursorName: String?, sizes: [String: Int64]) {
+    private func rebuildItems(selectedNames: Set<String>, cursorName: String?, sizes: [String: Int64],
+                              anchorPath: String? = nil) {
         var body = allLoadedItems
         if !filter.isEmpty {
             // TC quick search: begins-with on the name OR its pinyin initials.
@@ -787,7 +793,8 @@ class PanelState: ObservableObject {
         }
         result.append(contentsOf: expandedTree(body, depth: 0))
         items = result
-        restoreState(in: result, selectedNames: selectedNames, cursorName: cursorName, sizes: sizes)
+        restoreState(in: result, selectedNames: selectedNames, cursorName: cursorName,
+                     sizes: sizes, anchorPath: anchorPath)
         onChange?()
     }
 
@@ -865,7 +872,8 @@ class PanelState: ObservableObject {
         let cursorName = currentItem?.path
         let sizes = Dictionary(items.compactMap { i in i.calculatedSize.map { (i.name, $0) } },
                                uniquingKeysWith: { a, _ in a })
-        rebuildItems(selectedNames: selectedNames, cursorName: cursorName, sizes: sizes)
+        rebuildItems(selectedNames: selectedNames, cursorName: cursorName, sizes: sizes,
+                     anchorPath: rangeAnchorPath)
     }
 
     /// Live quick-filter: re-derives the visible list from the cache (no disk read).
@@ -878,7 +886,7 @@ class PanelState: ObservableObject {
     }
 
     private func restoreState(in result: [FileItem], selectedNames: Set<String>,
-                             cursorName: String?, sizes: [String: Int64]) {
+                              cursorName: String?, sizes: [String: Int64], anchorPath: String?) {
         // Re-apply previously computed directory sizes by name.
         if !sizes.isEmpty {
             for i in items.indices where items[i].calculatedSize == nil {
@@ -899,7 +907,9 @@ class PanelState: ObservableObject {
         } else if cursorIndex >= result.count {
             cursorIndex = max(0, result.count - 1)
         }
-        selectionAnchor = max(0, min(selectionAnchor, result.count - 1))
+        // Navigation and explicit focus start a new range. A refresh or reorder
+        // can keep the fixed end only if that exact item is still visible.
+        selectionAnchor = anchorPath.flatMap { path in result.firstIndex { $0.path == path } } ?? cursorIndex
     }
 
     /// Reflects a just-completed rename in the loaded listing **without a network
@@ -969,6 +979,13 @@ class PanelState: ObservableObject {
     /// and mouse so both behave identically.
     var selectionAnchor: Int = 0
 
+    /// Only an extended range needs an identity separate from the cursor.
+    private var rangeAnchorPath: String? {
+        guard !selectedItems.isEmpty, selectionAnchor != cursorIndex,
+              items.indices.contains(selectionAnchor) else { return nil }
+        return items[selectionAnchor].path
+    }
+
     /// Moves the cursor to `index`. When `extendingSelection` is true, selects
     /// the contiguous range from the anchor to the cursor (replacing the current
     /// selection); otherwise just moves the anchor along with the cursor.
@@ -989,11 +1006,9 @@ class PanelState: ObservableObject {
         guard !items.isEmpty else { return }
         let lo = max(0, min(a, b))
         let hi = min(items.count - 1, max(a, b))
-        selectedItems.removeAll()
-        guard lo <= hi else { return }
-        for r in lo...hi where items[r].name != ".." {
-            selectedItems.insert(items[r].id)
-        }
+        guard lo <= hi else { selectedItems.removeAll(); return }
+        // Replace in one step so extending a range never clears its fixed end.
+        selectedItems = Set(items[lo...hi].lazy.filter { $0.name != ".." }.map(\.id))
     }
 
     func toggleSelection(at index: Int) {
@@ -1280,15 +1295,11 @@ class PanelState: ObservableObject {
     /// Re-applies the current sort order without changing the column/direction
     /// (used when the Folders-First setting is toggled).
     func resort() {
-        let selectedNames = Set(items.filter { selectedItems.contains($0.id) }.map { $0.path })
-        let cursorName = currentItem?.path
-        let sizes = Dictionary(items.compactMap { i in i.calculatedSize.map { (i.name, $0) } },
-                               uniquingKeysWith: { a, _ in a })
         allLoadedItems = sortItems(allLoadedItems)
         // Sort each sibling group before flattening the expanded tree. Cached
         // children must follow header/settings changes just like root entries.
         expandedChildren = expandedChildren.mapValues { sortItems($0) }
-        rebuildItems(selectedNames: selectedNames, cursorName: cursorName, sizes: sizes)
+        rebuildPreservingState()
     }
 
     /// Snapshot UI settings before sorting on a worker; no UserDefaults reads

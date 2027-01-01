@@ -85,6 +85,18 @@ final class PanelSortingTests: XCTestCase {
         }
     }
 
+    func testCollapsingEarlierRowsPreservesRangeAnchorByPathAcrossDuplicateNames() async throws {
+        let panel = try await expandedPanel()
+        let anchor = root.appendingPathComponent("folder/a-large.txt").path
+        let target = root.appendingPathComponent("folder/z-small.txt").path
+        let nested = try XCTUnwrap(panel.items.first { $0.name == "nested" })
+        panel.moveCursor(to: try XCTUnwrap(panel.items.firstIndex { $0.path == anchor }), extendingSelection: false)
+        panel.moveCursor(to: panel.items.count - 1, extendingSelection: true)
+        panel.toggleExpand(nested)
+        panel.moveCursor(to: try XCTUnwrap(panel.items.firstIndex { $0.path == target }), extendingSelection: true)
+        XCTAssertEqual(panel.selectedPaths, [anchor, target])
+    }
+
     /// Clicking the active column reverses children immediately, including nested directories.
     func testSameColumnTogglesExpandedChildrenInBothDirections() async throws {
         let panel = try await expandedPanel()
